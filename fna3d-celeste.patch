@@ -1,0 +1,489 @@
+diff -ru a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2021-03-01 09:14:59
++++ b/CMakeLists.txt	2026-12-22 15:56:31
+@@ -40,7 +40,6 @@
+ 
+ # Defines
+ add_definitions(
+-	-DFNA3D_DRIVER_VULKAN
+ 	-DFNA3D_DRIVER_OPENGL
+ )
+ add_definitions(
+@@ -80,7 +79,6 @@
+ 
+ if(EMSCRIPTEN)
+ 	remove_definitions(
+-		-DFNA3D_DRIVER_VULKAN
+ 	)
+ 	add_definitions(
+ 		-DSUPPORT_PROFILE_GLSPIRV=0
+@@ -98,14 +96,12 @@
+ 	src/FNA3D_Driver_OpenGL.h
+ 	src/FNA3D_Driver_OpenGL_glfuncs.h
+ 	src/FNA3D_Driver_Metal.h
+-	src/FNA3D_Driver_Vulkan_vkfuncs.h
+ 	src/FNA3D_PipelineCache.h
+ 	# Source Files
+ 	src/FNA3D.c
+ 	src/FNA3D_Driver_D3D11.c
+ 	src/FNA3D_Driver_OpenGL.c
+ 	src/FNA3D_Driver_Metal.c
+-	src/FNA3D_Driver_Vulkan.c
+ 	src/FNA3D_Image.c
+ 	src/FNA3D_PipelineCache.c
+ 	src/FNA3D_Tracing.c
+@@ -117,7 +113,6 @@
+ 	MojoShader/mojoshader_d3d11.c
+ 	MojoShader/mojoshader_opengl.c
+ 	MojoShader/mojoshader_metal.c
+-	MojoShader/mojoshader_vulkan.c
+ 	MojoShader/profiles/mojoshader_profile_common.c
+ 	MojoShader/profiles/mojoshader_profile_glsl.c
+ 	MojoShader/profiles/mojoshader_profile_hlsl.c
+diff -ru a/MojoShader/mojoshader_opengl.c b/MojoShader/mojoshader_opengl.c
+--- a/MojoShader/mojoshader_opengl.c	2021-01-30 13:55:25
++++ b/MojoShader/mojoshader_opengl.c	2026-12-22 15:56:31
+@@ -1,3 +1,5 @@
++#include <stdio.h>
++#include <stdlib.h>
+ /**
+  * MojoShader; generate shader programs from bytecode of compiled
+  *  Direct3D shaders.
+@@ -656,17 +658,30 @@
+ #endif // SUPPORT_PROFILE_GLSPIRV
+ 
+ #if SUPPORT_PROFILE_GLSL
++/* Shaders to use in place of others: $CEL_SHADERS/HASH.glsl, HASH being that of the text MojoShader made (FNV-1a, 8 hex digits). $CEL_GLSL: a file that gets all texts with their hashes */
++static char *glsl_other(const MOJOSHADER_parseData *pd, GLint *len)
++{
++    const char *dir = getenv("CEL_SHADERS"), *log = getenv("CEL_GLSL"); unsigned h = 2166136261u; char path[512], *t = NULL; FILE *f; int i;
++    for (i = 0; i < pd->output_len; i++) h = (h ^ (unsigned char) pd->output[i]) * 16777619u;
++    if (log && (f = fopen(log, "a"))) { fprintf(f, "=== %08x %s\n%.*s\n", h, pd->mainfn ? pd->mainfn : "", (int) pd->output_len, pd->output); fclose(f); }
++    if (!dir) return NULL;
++    snprintf(path, sizeof path, "%s/%08x.glsl", dir, h); f = fopen(path, "rb"); if (!f) return NULL;
++    fseek(f, 0, SEEK_END); *len = (GLint) ftell(f); rewind(f); t = (char *) malloc(*len + 1); if (t && fread(t, 1, *len, f) != (size_t) *len) { free(t); t = NULL; } fclose(f);
++    if (t) fprintf(stderr, "shader %08x replaced\n", h);
++    return t;
++}
++
+ static int impl_GLSL_CompileShader(const MOJOSHADER_parseData *pd, GLuint *s)
+ {
+     GLint ok = 0;
+-    const GLint codelen = (GLint) pd->output_len;
++    GLint codelen = (GLint) pd->output_len; char *other = glsl_other(pd, &codelen); const char *text = other ? other : pd->output;
+     const GLenum shader_type = glsl_shader_type(pd->shader_type);
+ 
+     if (ctx->have_opengl_2)
+     {
+         const GLuint shader = ctx->glCreateShader(shader_type);
+-        ctx->glShaderSource(shader, 1, (const GLchar**) &pd->output, &codelen);
+-        ctx->glCompileShader(shader);
++        ctx->glShaderSource(shader, 1, (const GLchar**) &text, &codelen);
++        ctx->glCompileShader(shader); free(other);
+         ctx->glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+         if (!ok)
+         {
+@@ -2100,6 +2115,11 @@
+                 ctx->profilePushSampler(loc, s[i].index);
+         } // if
+     } // for
++    if (pd->shader_type == MOJOSHADER_TYPE_PIXEL && getenv("CEL_SHADERS")) for (i = 1; i < 4; i++)      /* textures that only a replaced shader has */
++    {
++        char name[8]; GLint loc; snprintf(name, sizeof name, "ps_s%d", i); loc = glsl_uniform_loc(program, name);
++        if (loc >= 0) ctx->profilePushSampler(loc, i);
++    }
+ } // lookup_samplers
+ 
+ 
+diff -ru a/src/FNA3D.c b/src/FNA3D.c
+--- a/src/FNA3D.c	2021-03-01 09:14:59
++++ b/src/FNA3D.c	2026-12-22 15:56:31
+@@ -183,6 +183,158 @@
+ 	drivers[selectedDriver]->GetDrawableSize(window, w, h);
+ }
+ 
++
++/* --- test only: half-size textures and frame timing --- */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <fcntl.h>
++#define HN 4096
++static struct { FNA3D_Texture *t; int32_t w, h, q; } hv[HN];
++#define HS(v, q) ((q) ? (((v) + 1) / 2 + 1) / 2 : ((v) + 1) / 2)
++static int hs_big, hs_on = -1;
++static double hs_full, hs_kept;
++static int HFind(FNA3D_Texture *t) { int i; for (i = 0; i < HN; i += 1) if (hv[i].t == t) return i; return -1; }
++static int HWant(FNA3D_SurfaceFormat f, int32_t w, int32_t h, int32_t l, uint8_t rt)
++{
++	if (hs_on < 0) hs_on = getenv("CEL_HALF") ? atoi(getenv("CEL_HALF")) : 1;
++	if (rt || f != FNA3D_SURFACEFORMAT_COLOR || l > 1) return 0;
++	if ((w == 256 && h == 256) || (w == 128 && h == 72) || (w == 320 && h == 180) || (w == 500 && h == 280)) return 0; /* tables, noise and pictures of effects: 4 MB in all */
++	if (w == 4096 && h == 4096 && hs_big++ == 0) return 0; /* Gameplay, the first of this size */
++	return hs_on && h >= 32 && (int64_t) w * h >= 4096 ? ((int64_t) w * h >= 3000000 ? 2 : 1) : 0;
++}
++#include <unistd.h>
++#include "pndtex.h"
++/* Textures by their file (Textures.cs, in place of the game's VirtualTexture.Reload): the next texture the thread creates
++   is only noted; its pixels come at its first use (PND_TexBand, from the GL driver's VerifySampler), from
++   $CEL_TEXTURES (pndtex.h) or, without it, from the .data file */
++typedef struct { char *path; int32_t w, h, kw, kh; int32_t entry, row; uint32_t at; uint8_t whole, *band, *all; double spent, reading; FNA3D_Texture *texture; } PT_Lazy;
++#define PT_WAIT 4096
++static PT_Lazy *pt_wait[PT_WAIT]; static int pt_waits, pt_warm;      /* those not whole yet */
++static __thread PT_Lazy *pt_next;
++static PT_Entry *pt_entries; static uint32_t pt_count; static FILE *pt_file; static int pt_state, pt_log;
++static SDL_SpinLock pt_lock;
++extern int PND_GLWarm(FNA3D_Renderer *driverData, FNA3D_Texture *texture, double ms);
++extern void PND_GLSetLazy(FNA3D_Texture *texture, void *lazy, int32_t w, int32_t h);
++static double TNow(clockid_t c);
++static void PT_Open(void)
++{
++	SDL_AtomicLock(&pt_lock);
++	if (!pt_state) {
++		const char *n = getenv("CEL_TEXTURES"), *half = getenv("CEL_HALF"); char m[16]; uint32_t c;
++		pt_state = 1; pt_log = getenv("CEL_TEXLOG") != NULL;
++		if (n && *n && !(half && atoi(half) != 1) && (pt_file = fopen(n, "rb"))) {
++			if (fread(m, 1, 16, pt_file) == 16 && !memcmp(m, PT_MAGIC, 8) && (memcpy(&c, m + 8, 4), c > 0 && c < 65536) &&
++			    (pt_entries = malloc(c * sizeof(PT_Entry))) && fread(pt_entries, sizeof(PT_Entry), c, pt_file) == c) pt_count = c;
++			else { fclose(pt_file); pt_file = NULL; }
++			if (pt_file) setvbuf(pt_file, NULL, _IONBF, 0);
++		}
++		if (pt_file) {
++			/* the intro's pictures now, before the game loads its sound: a read among those of the sound banks (60 MB)
++			   waited up to 6 s, and the intro with it. The menus' then as the card has time */
++			uint32_t intro = 0, menus = 0, i; char *d;
++			for (i = 0; i < pt_count; i += 1) {
++				uint32_t e = pt_entries[i].at + pt_entries[i].size;
++				if (pt_entries[i].rank <= PT_INTRO && e > intro) intro = e;
++				if (pt_entries[i].rank <= PT_MENUS && e > menus) menus = e;
++			}
++			if (intro > 0 && intro < 8 << 20 && (d = malloc(intro))) { if (pread(fileno(pt_file), d, intro, 0) < 0) perror(n); free(d); }
++			if (menus < 48 << 20) posix_fadvise(fileno(pt_file), 0, menus, POSIX_FADV_WILLNEED);
++			if (pt_log) fprintf(stderr, "textures: the intro's in the first %u KB, the menus' in %u KB\n", intro >> 10, menus >> 10);
++		}
++		fprintf(stderr, "textures: %s, %u in it\n", pt_file ? n : "no cache", pt_count);
++	}
++	SDL_AtomicUnlock(&pt_lock);
++}
++/* the file's size in w and h, and the thread's next texture is that; 0: not a file for this */
++FNA3DAPI int32_t PND_TextureFile(const char *path, int32_t *w, int32_t *h)
++{
++	const char *key = strstr(path, "Graphics/"); PT_Lazy *l; uint64_t hash; uint32_t a, b, i; int q; const char *half = getenv("CEL_HALF");
++	PT_Open(); l = calloc(1, sizeof *l); l->entry = -1; l->whole = strstr(path, "/Gameplay") != NULL;
++	if (key && pt_count) {
++		hash = PT_Hash(key); for (a = 0, b = pt_count; a < b; ) { i = (a + b) / 2; if (pt_entries[i].hash < hash) a = i + 1; else b = i; }
++		if (a < pt_count && pt_entries[a].hash == hash) { PT_Entry *e = &pt_entries[a]; l->entry = a; l->w = e->w; l->h = e->h; l->kw = e->kw; l->kh = e->kh; }
++	}
++	if (l->entry < 0) {
++		FILE *f = fopen(path, "rb"); int32_t d[2];
++		if (!f || fread(d, 4, 2, f) != 2 || d[0] < 1 || d[1] < 1 || d[0] > 8192 || d[1] > 8192) { if (f) fclose(f); free(l); return 0; }
++		fclose(f); l->w = d[0]; l->h = d[1]; q = half && !atoi(half) ? 0 : PT_Quarter(l->w, l->h, l->whole); l->kw = PT_KEPT(l->w, q); l->kh = PT_KEPT(l->h, q);
++	}
++	l->path = strdup(path); *w = l->w; *h = l->h; pt_next = l; return 1;
++}
++/* the next rows of the pixels, RGBA, valid until the next call; NULL after the last */
++uint8_t *PND_TexBand(void *lazy, int32_t *y, int32_t *rows)
++{
++	PT_Lazy *l = lazy; int r = PT_Rows(l->kw); size_t n; int32_t kw, kh; uint32_t c; const char *half = getenv("CEL_HALF");
++	if (l->row >= l->kh) return NULL;
++	*y = l->row; *rows = l->row + r > l->kh ? l->kh - l->row : r; n = (size_t) *rows * l->kw * 4; l->row += r;
++	if (l->entry >= 0) {
++		if (!l->band) l->band = malloc((size_t) r * l->kw * 4);
++		if (l->at == 0) l->at = pt_entries[l->entry].at;
++		if (l->band && !fseek(pt_file, l->at, SEEK_SET) && fread(&c, 1, 4, pt_file) == 4 && c < (4u << 20)) {
++			uint8_t *z = malloc(c); int good = z && fread(z, 1, c, pt_file) == c && PT_Unpack(z, c, l->band, n);
++			free(z); l->at += 4 + c; if (good) return l->band;
++		}
++		fprintf(stderr, "textures: the cache is damaged at %s\n", l->path); l->entry = -1; free(l->band); l->band = NULL;
++	}
++	if (!l->all) {
++		l->all = PT_Decode(l->path, l->whole, half && !atoi(half), &kw, &kh);
++		if (l->all && (kw != l->kw || kh != l->kh)) { free(l->all); l->all = NULL; }
++		if (!l->all) { fprintf(stderr, "textures: cannot read %s\n", l->path); l->all = calloc((size_t) l->kw * l->kh, 4); if (!l->all) return NULL; }
++	}
++	return l->all + (size_t) *y * l->kw * 4;
++}
++void PND_TexPart(void *lazy, double t0, double read) { PT_Lazy *l = lazy; l->spent += TNow(CLOCK_MONOTONIC) - t0; l->reading += read; }
++void PND_TexDone(void *lazy, double t0, double read)       /* (from t0 on, read of it reading and unpacking; 0 0: never used) */
++{
++	PT_Lazy *l = lazy; static double all; static int n; int i;
++	SDL_AtomicLock(&pt_lock);
++	for (i = 0; i < pt_waits; i += 1) if (pt_wait[i] == l) { pt_wait[i] = pt_wait[--pt_waits]; break; }
++	SDL_AtomicUnlock(&pt_lock);
++	if (t0 > 0) { PND_TexPart(l, t0, read); all += l->spent; n += 1; if (pt_log) fprintf(stderr, "tex %s %dx%d read %.1f upload %.1f ms, %d so far %.0f ms\n", strstr(l->path, "Atlases/") ? strstr(l->path, "Atlases/") + 8 : l->path, l->kw, l->kh, l->reading, l->spent - l->reading, n, all); }
++	free(l->path); free(l->band); free(l->all); free(l);
++}
++/* on: from here on each picture's end gets some of the pixels of the menus' textures that wait for their first use, in
++   the cache's order (the end of the game's intro, whose pictures take 3 ms; the menus' would wait for the GPU at each) */
++FNA3DAPI void PND_TextureWarm(int32_t on) { pt_warm = on; }
++static void PT_Warm(FNA3D_Device *device)
++{
++	double t0 = TNow(CLOCK_MONOTONIC), left;
++	while ((left = 7 - (TNow(CLOCK_MONOTONIC) - t0)) > 1) {
++		PT_Lazy *best = NULL; int i;
++		SDL_AtomicLock(&pt_lock);
++		for (i = 0; i < pt_waits; i += 1) if (pt_wait[i]->entry >= 0 && pt_entries[pt_wait[i]->entry].rank <= PT_MENUS && (!best || pt_entries[pt_wait[i]->entry].at < pt_entries[best->entry].at)) best = pt_wait[i];
++		SDL_AtomicUnlock(&pt_lock);
++		if (!best) return;
++		PND_GLWarm(device->driverData, best->texture, left);
++	}
++}
++double PND_TexNow(void) { return TNow(CLOCK_MONOTONIC); }
++static double TNow(clockid_t c) { struct timespec t; clock_gettime(c, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
++static double t_swap, t_first, c_swap, c_first, s_up, s_dr, s_sw, s_cu, s_cd, s_max;
++static int n_fr, n_dr, n_tri, n_rt, n_fx, t_seen;
++static void TFirst(void) { if (!t_seen) { t_seen = 1; t_first = TNow(CLOCK_MONOTONIC); c_first = TNow(CLOCK_THREAD_CPUTIME_ID); } }
++static void TSwap(FNA3D_Device *device, FNA3D_Rect *a, FNA3D_Rect *b, void *o)
++{
++	double t0 = TNow(CLOCK_MONOTONIC), c0 = TNow(CLOCK_THREAD_CPUTIME_ID), t1;
++	TFirst();
++	device->SwapBuffers(device->driverData, a, b, o);
++	if (pt_warm) PT_Warm(device);
++	t1 = TNow(CLOCK_MONOTONIC);
++	if (t_swap > 0) {
++		s_up += t_first - t_swap; s_dr += t0 - t_first; s_sw += t1 - t0; s_cu += c_first - c_swap; s_cd += c0 - c_first;
++		if (t1 - t_swap > s_max) s_max = t1 - t_swap;
++		n_fr += 1;
++	}
++	t_swap = t1; c_swap = TNow(CLOCK_THREAD_CPUTIME_ID); t_seen = 0;
++	if (n_fr == 60) {
++		fprintf(stderr, "T frame %.1f max %.0f | update %.1f (cpu %.1f) draw %.1f (cpu %.1f) swap %.1f ms | draws %d prims %d targets %d effects %d\n",
++			(s_up + s_dr + s_sw) / 60, s_max, s_up / 60, s_cu / 60, s_dr / 60, s_cd / 60, s_sw / 60, n_dr / 60, n_tri / 60, n_rt / 60, n_fx / 60);
++		n_fr = n_dr = n_tri = n_rt = n_fx = 0; s_up = s_dr = s_sw = s_cu = s_cd = s_max = 0;
++	}
++}
++
+ /* Init/Quit */
+ 
+ FNA3D_Device* FNA3D_CreateDevice(
+@@ -226,12 +378,7 @@
+ 	{
+ 		return;
+ 	}
+-	device->SwapBuffers(
+-		device->driverData,
+-		sourceRectangle,
+-		destinationRectangle,
+-		overrideWindowHandle
+-	);
++	TSwap(device, sourceRectangle, destinationRectangle, overrideWindowHandle);
+ }
+ 
+ /* Drawing */
+@@ -248,6 +395,7 @@
+ 	{
+ 		return;
+ 	}
++	TFirst();
+ 	device->Clear(device->driverData, options, color, depth, stencil);
+ }
+ 
+@@ -267,6 +415,7 @@
+ 	{
+ 		return;
+ 	}
++	n_dr += 1; n_tri += primitiveCount;
+ 	device->DrawIndexedPrimitives(
+ 		device->driverData,
+ 		primitiveType,
+@@ -322,6 +471,7 @@
+ 	{
+ 		return;
+ 	}
++	n_dr += 1; n_tri += primitiveCount;
+ 	device->DrawPrimitives(
+ 		device->driverData,
+ 		primitiveType,
+@@ -518,6 +668,7 @@
+ 	{
+ 		return;
+ 	}
++	TFirst(); n_rt += 1;
+ 	device->SetRenderTargets(
+ 		device->driverData,
+ 		renderTargets,
+@@ -642,14 +793,21 @@
+ 	{
+ 		return NULL;
+ 	}
+-	result = device->CreateTexture2D(
+-		device->driverData,
+-		format,
+-		width,
+-		height,
+-		levelCount,
+-		isRenderTarget
+-	);
++	{
++		int hf, k; PT_Lazy *l = isRenderTarget ? NULL : pt_next;
++		if (l) {
++			pt_next = NULL;
++			result = device->CreateTexture2D(device->driverData, format, l->kw, l->kh, 0, 0);       /* no levels: no storage yet */
++			if ((l->kw != width || l->kh != height) && (k = HFind(NULL)) >= 0) { hv[k].w = width; hv[k].h = height; hv[k].q = l->kw != (width + 1) / 2 || l->kh != (height + 1) / 2; hv[k].t = result; }
++			PND_GLSetLazy(result, l, l->kw, l->kh); l->texture = result;
++			SDL_AtomicLock(&pt_lock); if (pt_waits < PT_WAIT) pt_wait[pt_waits++] = l; SDL_AtomicUnlock(&pt_lock);
++			return result;
++		}
++		hf = HWant(format, width, height, levelCount, isRenderTarget);
++		result = device->CreateTexture2D(device->driverData, format, hf ? HS(width, hf == 2) : width, hf ? HS(height, hf == 2) : height, levelCount, isRenderTarget);
++		if (hf && (k = HFind(NULL)) >= 0) { hv[k].w = width; hv[k].h = height; hv[k].q = hf == 2; hv[k].t = result; }
++		if (!isRenderTarget) { hs_full += width * (double) height * 4; hs_kept += width * (double) height * (hf == 2 ? 0.25 : hf ? 1 : 4); fprintf(stderr, "X %dx%d%s, textures so far %.0f MB, kept %.0f MB\n", width, height, hf ? " half" : "", hs_full / 1048576, hs_kept / 1048576); }
++	}
+ 	TRACE_CREATETEXTURE2D
+ 	return result;
+ }
+@@ -717,6 +875,7 @@
+ 	{
+ 		return;
+ 	}
++	{ int k = HFind(texture); if (k >= 0) hv[k].t = NULL; }
+ 	device->AddDisposeTexture(device->driverData, texture);
+ }
+ 
+@@ -736,6 +895,17 @@
+ 	{
+ 		return;
+ 	}
++	{
++		int k = HFind(texture);
++		if (k >= 0) {
++			uint8_t *d = malloc((size_t) ((w + 1) / 2) * ((h + 1) / 2) * 4);
++			HDown(data, d, w, h);
++			if (hv[k].q) HDown(d, d, (w + 1) / 2, (h + 1) / 2);
++			device->SetTextureData2D(device->driverData, texture, x >> (1 + hv[k].q), y >> (1 + hv[k].q), HS(w, hv[k].q), HS(h, hv[k].q), level, d, HS(w, hv[k].q) * HS(h, hv[k].q) * 4);
++			free(d);
++			return;
++		}
++	}
+ 	device->SetTextureData2D(
+ 		device->driverData,
+ 		texture,
+@@ -860,6 +1030,17 @@
+ 	{
+ 		return;
+ 	}
++	{
++		int k = HFind(texture);
++		if (k >= 0) {
++			int q = hv[k].q, W = HS(w, q), H = HS(h, q), i, j;
++			uint32_t *d = malloc((size_t) W * H * 4), *o = data;
++			device->GetTextureData2D(device->driverData, texture, x >> (1 + q), y >> (1 + q), W, H, level, d, W * H * 4);
++			for (j = 0; j < h; j += 1) for (i = 0; i < w; i += 1) *o++ = d[(j >> (1 + q)) * W + (i >> (1 + q))];
++			free(d);
++			return;
++		}
++	}
+ 	device->GetTextureData2D(
+ 		device->driverData,
+ 		texture,
+@@ -1268,6 +1449,7 @@
+ 	{
+ 		return;
+ 	}
++	n_fx += 1;
+ 	device->ApplyEffect(
+ 		device->driverData,
+ 		effect,
+diff -ru a/src/FNA3D_Driver_OpenGL.c b/src/FNA3D_Driver_OpenGL.c
+--- a/src/FNA3D_Driver_OpenGL.c	2021-03-01 09:14:59
++++ b/src/FNA3D_Driver_OpenGL.c	2026-12-22 15:56:31
+@@ -69,7 +69,12 @@
+ 	};
+ 	OpenGLTexture *next; /* linked list */
+ 	uint8_t external;
++	void *lazy; /* its pixels are still to come (FNA3D.c, PND_TextureFile) */
+ };
++extern uint8_t *PND_TexBand(void *lazy, int32_t *y, int32_t *rows);
++extern void PND_TexDone(void *lazy, double t0, double read);
++extern void PND_TexPart(void *lazy, double t0, double read);
++extern double PND_TexNow(void);
+ 
+ static OpenGLTexture NullTexture =
+ {
+@@ -2216,6 +2221,37 @@
+ 	}
+ }
+ 
++void PND_GLSetLazy(FNA3D_Texture *texture, void *lazy, int32_t w, int32_t h)
++{
++	OpenGLTexture *t = (OpenGLTexture*) texture;
++	t->twod.width = w; t->twod.height = h; t->lazy = lazy;
++}
++/* a texture whose pixels are still to come: all of them (its first use, ms 0), or those that ms milliseconds bring, the
++   rest at the next call; unit 0 keeps the texture it has. 1: it is whole */
++static int PND_GLLoad(OpenGLRenderer *renderer, OpenGLTexture *tex, double ms)
++{
++	void *lazy = tex->lazy; double t0 = PND_TexNow(), t = t0, read = 0; uint8_t *d; int32_t y, rows; OpenGLTexture *was = renderer->textures[0];
++	GLenum format = XNAToGL_TextureFormat[tex->format], type = XNAToGL_TextureDataType[tex->format];
++	if (was->target != tex->target) renderer->glBindTexture(was->target, 0);
++	renderer->glBindTexture(tex->target, tex->handle);
++	do
++	{
++		t = PND_TexNow(); d = PND_TexBand(lazy, &y, &rows); read += PND_TexNow() - t;
++		if (d == NULL) break;
++		if (y == 0) renderer->glTexImage2D(GL_TEXTURE_2D, 0, XNAToGL_TextureInternalFormat[tex->format], tex->twod.width, tex->twod.height, 0, format, type, NULL);
++		renderer->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, tex->twod.width, rows, format, type, d);
++	} while (ms <= 0 || PND_TexNow() - t0 < ms);
++	if (was != tex) renderer->glBindTexture(was->target, was->handle);
++	if (d != NULL && y + rows < tex->twod.height) { PND_TexPart(lazy, t0, read); return 0; }
++	tex->lazy = NULL; PND_TexDone(lazy, t0, read);
++	return 1;
++}
++int PND_GLWarm(FNA3D_Renderer *driverData, FNA3D_Texture *texture, double ms)
++{
++	OpenGLTexture *t = (OpenGLTexture*) texture;
++	return t->lazy == NULL || PND_GLLoad((OpenGLRenderer*) driverData, t, ms);
++}
++
+ static void OPENGL_VerifySampler(
+ 	FNA3D_Renderer *driverData,
+ 	int32_t index,
+@@ -2225,6 +2261,7 @@
+ 	OpenGLRenderer *renderer = (OpenGLRenderer*) driverData;
+ 	OpenGLTexture *tex = (OpenGLTexture*) texture;
+ 
++	if (tex != NULL && tex->lazy != NULL) PND_GLLoad(renderer, tex, 0);
+ 	if (texture == NULL)
+ 	{
+ 		if (renderer->textures[index] != &NullTexture)
+@@ -3456,6 +3493,7 @@
+ 	result->format = format;
+ 	result->next = NULL;
+ 	result->external = 0;
++	result->lazy = NULL;
+ 
+ 	BindTexture(renderer, result);
+ 	renderer->glTexParameteri(
+@@ -3759,6 +3797,7 @@
+ 	{
+ 		renderer->glDeleteTextures(1, &texture->handle);
+ 	}
++	if (texture->lazy != NULL) PND_TexDone(texture->lazy, 0, 0);
+ 	SDL_free(texture);
+ }
+ 
+@@ -3814,6 +3853,7 @@
+ 		return;
+ 	}
+ 
++	if (glTexture->lazy != NULL) PND_GLLoad(renderer, glTexture, 0);
+ 	BindTexture(renderer, glTexture);
+ 
+ 	glFormat = XNAToGL_TextureFormat[glTexture->format];
+@@ -4092,6 +4132,7 @@
+ 		return;
+ 	}
+ 
++	if (((OpenGLTexture*) texture)->lazy != NULL) PND_GLLoad(renderer, (OpenGLTexture*) texture, 0);
+ 	if (level == 0 && OPENGL_INTERNAL_ReadTargetIfApplicable(
+ 		driverData,
+ 		texture,
+@@ -5298,6 +5339,7 @@
+ 	result->handle = systexture->texture.opengl.handle;
+ 	result->target = (GLenum) systexture->texture.opengl.target;
+ 	result->external = 1;
++	result->lazy = NULL;
+ 
+ 	return (FNA3D_Texture*) result;
+ }
