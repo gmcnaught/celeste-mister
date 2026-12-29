@@ -67,6 +67,38 @@ static int64_t group_try(const int16_t *x, int h1, int h2, int ci, int sh, uint8
     return err;
 }
 
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+/* the residual of 32 samples predicted from the input itself (x[-1], x[-2] the history): its energy, and its peak as
+ * the larger of two */
+#ifdef __ARM_NEON
+static void open_loop(const int16_t *x, int c1, int c2, int64_t *energy, int32_t *top)
+{
+    int64x2_t e = vdupq_n_s64(0); int32x4_t pk = vdupq_n_s32(0);
+    for (int k = 0; k < 32; k += 8) {
+        int16x8_t v = vld1q_s16(x + k), a = vld1q_s16(x + k - 1), b = vld1q_s16(x + k - 2);
+        int32x4_t pl = vmlsl_n_s16(vmull_n_s16(vget_low_s16(a), c1), vget_low_s16(b), c2);
+        int32x4_t ph = vmlsl_n_s16(vmull_n_s16(vget_high_s16(a), c1), vget_high_s16(b), c2);
+        int32x4_t rl = vsubq_s32(vmovl_s16(vget_low_s16(v)), vshrq_n_s32(pl, 6)), rh = vsubq_s32(vmovl_s16(vget_high_s16(v)), vshrq_n_s32(ph, 6));
+        e = vmlal_s32(e, vget_low_s32(rl), vget_low_s32(rl)); e = vmlal_s32(e, vget_high_s32(rl), vget_high_s32(rl));
+        e = vmlal_s32(e, vget_low_s32(rh), vget_low_s32(rh)); e = vmlal_s32(e, vget_high_s32(rh), vget_high_s32(rh));
+        pk = vmaxq_s32(pk, vmaxq_s32(vabsq_s32(rl), vabsq_s32(rh)));
+    }
+    int32x2_t m = vpmax_s32(vget_low_s32(pk), vget_high_s32(pk));
+    vst1_s32(top, m); vst1_s64(energy, vadd_s64(vget_low_s64(e), vget_high_s64(e)));
+}
+#else
+static void open_loop(const int16_t *x, int c1, int c2, int64_t *energy, int32_t *top)
+{
+    *energy = 0; top[0] = top[1] = 0;
+    for (int k = 0; k < 32; k++) {
+        int d = x[k] - ((x[k - 1] * c1 - x[k - 2] * c2) >> 6);
+        *energy += (int64_t)d * d;
+        if (abs(d) > top[0]) top[0] = abs(d);
+    }
+}
+#endif
 /* 256 samples of one channel to one frame. Per group of 32: the coefficient pairs ranked by their open-loop
  * residual (prediction from the input itself); the closed-loop trial, as the decoder rebuilds the samples, for the
  * best `keep` of them at the shift their residual's peak needs, and one larger (fast); or for all at three (full) */
@@ -81,19 +113,14 @@ static void fad_frame(fad_state *st, const int16_t *x, uint8_t *out)
         uint8_t nib[32], bnib[32];
         int64_t best = INT64_MAX; int bc = 0, bs = 0, b1 = 0, b2 = 0;
         int64_t ol[5]; int s0of[5], order[5];
-        for (int ci = 0; ci < 5; ci++) {
-            int peak = 0, p1 = st->h1, p2 = st->h2;
-            int64_t e = 0;
-            for (int k = 0; k < 32; k++) {
-                int r = gx[k] - ((p1 * COEF[ci][0] - p2 * COEF[ci][1]) >> 6);
-                e += (int64_t)r * r;
-                if (r < 0) r = -r;
-                if (r > peak) peak = r;
-                p2 = p1; p1 = gx[k];
-            }
-            int s0 = 0;
+        int32_t top[5][2];                              /* the residual's peak, in two halves */
+        int16_t hx[34];
+        hx[0] = st->h2; hx[1] = st->h1; memcpy(hx + 2, gx, 64);
+        for (int ci = 0; ci < 5; ci++) open_loop(hx + 2, COEF[ci][0], COEF[ci][1], &ol[ci], top[ci]);
+        for (int ci = 0; ci < 5; ci++) {                /* (read after all five: a NEON result read at once stalls the A9) */
+            int peak = top[ci][0] > top[ci][1] ? top[ci][0] : top[ci][1], s0 = 0;
             while (s0 < 15 && (7 << s0) < peak) s0++;
-            ol[ci] = e; s0of[ci] = s0; order[ci] = ci;
+            s0of[ci] = s0; order[ci] = ci;
         }
         for (int a = 1; a < 5; a++)                     /* by open-loop error, smallest first */
             for (int b = a; b > 0 && ol[order[b]] < ol[order[b - 1]]; b--) { int t = order[b]; order[b] = order[b - 1]; order[b - 1] = t; }
@@ -101,7 +128,9 @@ static void fad_frame(fad_state *st, const int16_t *x, uint8_t *out)
         for (int q = 0; q < keep; q++) {
             int ci = order[q], s0 = s0of[ci];
             int lo = (search_full || search_below) && s0 > 0 ? s0 - 1 : s0, hi = s0 + 1 > 15 ? 15 : s0 + 1;
-            for (int sh = lo; sh <= hi; sh++) {
+            for (int v = 0; v < 3; v++) {               /* the likeliest shift first: the others stop sooner */
+                int sh = v == 0 ? s0 : v == 1 ? s0 + 1 : s0 - 1;
+                if (sh < lo || sh > hi) continue;
                 int o1, o2;
                 int64_t e = group_try(gx, st->h1, st->h2, ci, sh, nib, &o1, &o2, best);
                 if (e < best) { best = e; bc = ci; bs = sh; b1 = o1; b2 = o2; memcpy(bnib, nib, 32); }
@@ -151,9 +180,6 @@ static void taps_init(void)
     for (int i = 0; i < TAPS; i++) taps[i] /= (float)sum;
     for (int j = 0; j < NEVEN; j++) evens[j] = taps[2 * j];
 }
-#ifdef __ARM_NEON
-#include <arm_neon.h>
-#endif
 /* one output from xp[0 .. TAPS-1] */
 static inline float halfband(const float *xp)
 {
@@ -174,6 +200,35 @@ static inline float halfband(const float *xp)
     for (int j = 0; j < NEVEN; j++) v += xp[2 * j] * evens[j];
 #endif
     return v + xp[HALF] * taps[HALF];
+}
+
+/* n (up to 256) outputs from xp on, two inputs a step: y[i] = clamp16(lrintf(halfband(xp + 2 * i) * 32768)) */
+static void halfband_run(const float *xp, int16_t *y, int n)
+{
+#ifdef __ARM_NEON
+    static float E[256 + NEVEN + 16], O[256 + NEVEN + 16];
+    int m = n + NEVEN;
+    for (int i = 0; i < m; i += 4) { float32x4x2_t v = vld2q_f32(xp + 2 * i); vst1q_f32(E + i, v.val[0]); vst1q_f32(O + i, v.val[1]); }
+    const float32x4_t mid = vdupq_n_f32(taps[HALF] * 32768.0f), magic = vdupq_n_f32(12582912.0f);
+    static float half[NEVEN / 2]; static int ready;
+    if (!ready) { for (int j = 0; j < NEVEN / 2; j++) half[j] = evens[j] * 32768.0f; ready = 1; }
+    for (int i = 0; i < n; i += 8) {
+        const float *a = E + i, *b = E + i + NEVEN - 1, *o = O + i + HALF / 2;
+        float32x4_t s = vmulq_f32(vld1q_f32(o), mid), t = vmulq_f32(vld1q_f32(o + 4), mid);
+        for (int j = 0; j < NEVEN / 2; j++, a++, b--) {
+            float32x4_t c = vld1q_dup_f32(half + j);
+            s = vmlaq_f32(s, vaddq_f32(vld1q_f32(a), vld1q_f32(b)), c);
+            t = vmlaq_f32(t, vaddq_f32(vld1q_f32(a + 4), vld1q_f32(b + 4)), c);
+        }
+        /* to the nearest, ties to even, as lrintf: the sum's low bits after 1.5 * 2^23 is added */
+        int32x4_t si = vsubq_s32(vreinterpretq_s32_f32(vaddq_f32(s, magic)), vreinterpretq_s32_f32(magic));
+        int32x4_t ti = vsubq_s32(vreinterpretq_s32_f32(vaddq_f32(t, magic)), vreinterpretq_s32_f32(magic));
+        int16x8_t q = vcombine_s16(vqmovn_s32(si), vqmovn_s32(ti));
+        if (n - i >= 8) vst1q_s16(y + i, q); else { int16_t l[8]; vst1q_s16(l, q); memcpy(y + i, l, (n - i) * 2); }
+    }
+#else
+    for (int i = 0; i < n; i++) y[i] = clamp16((int)lrintf(halfband(xp + 2 * i) * 32768.0f));
+#endif
 }
 
 /* ---- the bank */
@@ -282,7 +337,7 @@ static void *worker(void *arg)
         uint64_t out_pos = 0;                           /* output samples made */
         int16_t *dumpbuf = dump ? malloc((size_t)s->len_out * ch * 2 + 16) : NULL;
         for (int c = 0; c < ch; c++) {
-            xin[c] = calloc(cap + 8, sizeof(float));   /* the NEON loads read one past the window */ y[c] = malloc((FRAME_SAMPLES + CHUNK) * 2); st[c].h1 = st[c].h2 = 0;
+            xin[c] = calloc(cap + 32, sizeof(float));   /* the NEON loads read one past the window */ y[c] = malloc((FRAME_SAMPLES + CHUNK) * 2); st[c].h1 = st[c].h2 = 0;
         }
         /* xin[c][j] holds input sample (base + j); outputs need input up to 2 * out + HALF */
         int64_t base = -HALF;                           /* zeros before the start */
@@ -296,7 +351,17 @@ static void *worker(void *arg)
                 FMOD_RESULT e = FMOD_Sound_ReadData(sub, raw, (unsigned)(want * ch * bps), &r);
                 size_t got = r / (ch * bps);
                 if (pos + got > s->len_in) got = s->len_in - pos;
-                for (size_t j = 0; j < got; j++)
+                size_t j0 = 0;
+#ifdef __ARM_NEON
+                if (bps == 4 && ch == 2) for (; j0 + 4 <= got; j0 += 4) { float32x4x2_t v = vld2q_f32(raw + 2 * j0); vst1q_f32(xin[0] + have + j0, v.val[0]); vst1q_f32(xin[1] + have + j0, v.val[1]); }
+                if (bps == 4 && ch == 1) { memcpy(xin[0] + have, raw, got * 4); j0 = got; }
+                if (bps == 2 && ch <= 2) {
+                    const int16_t *p = (const int16_t *)raw; const float32x4_t k = vdupq_n_f32(1 / 32768.0f);
+                    if (ch == 2) for (; j0 + 4 <= got; j0 += 4) { int16x4x2_t v = vld2_s16(p + 2 * j0); vst1q_f32(xin[0] + have + j0, vmulq_f32(vcvtq_f32_s32(vmovl_s16(v.val[0])), k)); vst1q_f32(xin[1] + have + j0, vmulq_f32(vcvtq_f32_s32(vmovl_s16(v.val[1])), k)); }
+                    else for (; j0 + 4 <= got; j0 += 4) vst1q_f32(xin[0] + have + j0, vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(p + j0))), k));
+                }
+#endif
+                for (size_t j = j0; j < got; j++)
                     for (int c = 0; c < ch; c++)
                         xin[c][have + j] = bps == 4 ? raw[j * ch + c] : ((int16_t *)raw)[j * ch + c] / 32768.0f;
                 have += got; pos += got;
@@ -316,6 +381,15 @@ static void *worker(void *arg)
                 int64_t lo = centre - HALF - base, hi = centre + HALF - base;
                 if (!half) lo = hi = centre - base;
                 if (hi >= (int64_t)have) break;
+                if (half && !dump) {                    /* as many as the input, the sample's end and this frame allow */
+                    int64_t can = ((int64_t)have - 1 - hi) / 2 + 1;
+                    int n = FRAME_SAMPLES - (int)yn;
+                    if (n > can) n = (int)can;
+                    if ((uint64_t)n > s->len_out - out_pos) n = (int)(s->len_out - out_pos);
+                    for (int c = 0; c < ch; c++) halfband_run(xin[c] + lo, y[c] + yn, n);
+                    yn += n; out_pos += n;
+                    goto framed;
+                }
                 for (int c = 0; c < ch; c++) {
                     float v;
                     if (half) v = halfband(xin[c] + lo);
@@ -325,6 +399,7 @@ static void *worker(void *arg)
                 }
                 if (dump) for (int c = 0; c < ch; c++) dumpbuf[(size_t)out_pos * ch + c] = y[c][yn];
                 yn++; out_pos++;
+            framed:
                 if (yn == FRAME_SAMPLES) {
                     for (int c = 0; c < ch; c++) fad_frame(&st[c], y[c], frame + c * FRAME);
                     fwrite(frame, 1, (size_t)FRAME * ch, o); written += (size_t)FRAME * ch;
