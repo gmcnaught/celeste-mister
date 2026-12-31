@@ -201,7 +201,7 @@ CSC=\"dotnet \$(ls /usr/share/dotnet/sdk/*/Roslyn/bincore/csc.dll | head -1) -no
 R=\"-r:$M/mscorlib.dll -r:$M/System.dll -r:$M/System.Core.dll -r:/w/celeste-ref/pub/Celeste.exe -r:/w/celeste-ref/pub/FNA.dll\"
 cd /recipe/src
 \$CSC -target:library \$R -r:/w/celeste-ref/0Harmony.dll -out:/w/celeste-ref/CelestePatches.dll \
-    CelestePatches.cs Fast.cs Fast2.cs Cost.cs Mtn.cs Irq.cs Trail.cs Chase.cs Pace.cs Gc.cs Dust.cs Tent.cs Wipe.cs Lava.cs Bord.cs 2>&1 | grep -v 'warning' || true
+    CelestePatches.cs Fast.cs Fast2.cs Cost.cs Mtn.cs Irq.cs Trail.cs Chase.cs Pace.cs Gc.cs Dust.cs Tent.cs Wipe.cs Lava.cs Bord.cs Idle.cs 2>&1 | grep -v 'warning' || true
 \$CSC -target:exe \$R -out:/w/celeste-ref/PndCeleste.exe PndCeleste.cs Textures.cs Loading.cs 2>&1 | grep -v 'warning' || true
 [ -f /w/celeste-ref/CelestePatches.dll ] && [ -f /w/celeste-ref/PndCeleste.exe ]
 "
