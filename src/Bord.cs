@@ -23,7 +23,7 @@ using Monocle;
 
 public static unsafe partial class Fast
 {
-    // CEL_FAST2: a sum of 1 the spinners' outlines, 2 things out of view (Idle.cs); -1 all
+    // CEL_FAST2: a sum of 1 the spinners' outlines, 2 things out of view, 4 the lightnings' edges out of view (Idle.cs); -1 all
     static readonly int parts2 = int.Parse(Environment.GetEnvironmentVariable("CEL_FAST2") ?? "-1");
     static readonly bool bordCheck = Environment.GetEnvironmentVariable("CEL_BORDCHECK") == "1";
     static bool bordOn;

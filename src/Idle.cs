@@ -1,4 +1,4 @@
-// Idle.cs: part 2 of CEL_FAST2, rooms with hundreds of things far from the view (Farewell j-16: 299 lightnings, 150 pieces of
+// Idle.cs: parts 2 and 4 (the lightnings' edges as drawn) of CEL_FAST2, rooms with hundreds of things far from the view (Farewell j-16: 299 lightnings, 150 pieces of
 // debris, 99 floating blocks, five of them near the player). The game asks each of them in every frame; here
 // - a lightning is asked first whether it is in view, which is four comparisons: when that is what it has already, the game's timers
 //   (two divisions and two roundings each) could change nothing. The same for the renderer's edges;
@@ -6,13 +6,17 @@
 // - floating blocks look for riders only in a frame in which one of the group moves by a pixel: they decide nothing but who moves first.
 // CEL_FASTCHECK=1 does the game's own beside it and counts differences.
 using System; using System.Collections.Generic; using System.Runtime.CompilerServices;
-using Microsoft.Xna.Framework; using Celeste; using Monocle;
+using Microsoft.Xna.Framework; using Microsoft.Xna.Framework.Graphics; using Celeste; using Monocle;
 
 public static unsafe partial class Fast
 {
     static readonly bool idle = (parts2 & 2) != 0;
 
-    static void InstallIdle() { if (idle) Swap(typeof(LightningRenderer), "ToggleEdges", nameof(Lightning_Edges), typeof(bool)); }
+    static void InstallIdle()
+    {
+        if (idle) Swap(typeof(LightningRenderer), "ToggleEdges", nameof(Lightning_Edges), typeof(bool));
+        if ((parts2 & 4) != 0) Swap(typeof(LightningRenderer), "Render", nameof(Lightning_Render));
+    }
 
     // what Look finds: a lightning that stands still (one that moves has a coroutine), debris as the game makes it
     static bool Idle_Look(Entity e, Type t, List<Component> c, ref Row r)
@@ -54,6 +58,39 @@ public static unsafe partial class Fast
             if (check) { idleAsked++; if (see != d.InView(ref view)) idleWrong++; }
             if (see != d.Visible && (immediate || scene.OnInterval(see ? 0.05f : 0.25f, (float)i * 0.01f))) d.Visible = see;
         }
+    }
+
+    // The game makes every edge of a room visible and takes those out of view away over the next quarter of a second: until then it makes and
+    // draws the lines of all of them. Here only those within 32 pixels of the view (a line strays from its edge by at most 15); the
+    // others still take their number from the sequence, so that the ones drawn look the same.
+    static VertexPositionColor[] strayed = new VertexPositionColor[1024];
+    static void Lightning_Render(LightningRenderer r)
+    {
+        if (r.list.Count <= 0) return;
+        Camera camera = ((Level)r.Scene).Camera; float x0 = camera.Left - 32f, x1 = camera.Right + 32f, y0 = camera.Top - 32f, y1 = camera.Bottom + 32f;
+        foreach (Lightning l in r.list) if (l.Visible) Draw.SpriteBatch.Draw((RenderTarget2D)GameplayBuffers.Lightning, l.Position, new Rectangle((int)l.X, (int)l.Y, l.VisualWidth, l.VisualHeight), Color.White);
+        List<LightningRenderer.Edge> all = r.edges; if (all.Count <= 0 || !r.DrawEdges) return;
+        Color[] now = r.electricityColorsLerped; for (int i = 0; i < now.Length; i++) now[i] = Color.Lerp(r.electricityColors[i], Color.White, r.Fade);
+        int n = 0; uint leap = r.leapSeed, seed = r.edgeSeed; float thick = 1f + r.Fade * 3f;
+        for (int i = 0; i < all.Count; i++)
+        {
+            LightningRenderer.Edge d = all[i]; if (!d.Visible) continue;
+            bool curve = LightningRenderer.PseudoRand(ref leap) % 30 == 0; Vector2 p = d.Parent.Position;
+            if (p.X + d.Max.X < x0 || p.X + d.Min.X > x1 || p.Y + d.Max.Y < y0 || p.Y + d.Min.Y > y1)
+            {
+                if (!check) continue;
+                int k = 0; Lightning_Lines(ref k, ref strayed, d, p, seed, now, thick, curve); idleAsked++;
+                float a0 = float.MaxValue, a1 = float.MinValue, b0 = a0, b1 = a1; for (int j = 0; j < k; j++) { Vector3 v = strayed[j].Position; a0 = Math.Min(a0, v.X); a1 = Math.Max(a1, v.X); b0 = Math.Min(b0, v.Y); b1 = Math.Max(b1, v.Y); }
+                if (!(a1 < camera.Left || a0 > camera.Right || b1 < camera.Top || b0 > camera.Bottom)) idleWrong++; continue;
+            }
+            Lightning_Lines(ref n, ref r.edgeVerts, d, p, seed, now, thick, curve);
+        }
+        if (n > 0) { GameplayRenderer.End(); GFX.DrawVertices(camera.Matrix, r.edgeVerts, n); GameplayRenderer.Begin(); }
+    }
+    static void Lightning_Lines(ref int n, ref VertexPositionColor[] to, LightningRenderer.Edge d, Vector2 p, uint seed, Color[] now, float thick, bool curve)
+    {
+        LightningRenderer.DrawSimpleLightning(ref n, ref to, seed, p, d.A, d.B, now[0], thick); LightningRenderer.DrawSimpleLightning(ref n, ref to, seed + 1, p, d.A, d.B, now[1], thick);
+        if (curve) LightningRenderer.DrawBezierLightning(ref n, ref to, seed, p, d.A, d.B, 24f, 10, now[1]);
     }
 
     const float Around = (float)Math.PI * 8f;
