@@ -257,7 +257,14 @@ cp "$R/usr/bin/mono-sgen" "$W/celeste-native/fsbfad" "$W/celeste-native/celfont"
 for x in $ASSEMBLIES; do cp -L "$R/usr/lib/mono/4.5/$x.dll" "$O/mono/lib/mono/4.5/"; done
 for x in $AOT_MONO; do cp "$W/celeste-aot/$x.dll.so" "$O/mono/lib/mono/4.5/"; done
 # its libraries by name (lib/ is on the library path), not under $mono_libdir, which is /usr/lib on the MiSTer
-sed 's|\$mono_libdir/||' "$R/etc/mono/config" > "$O/mono/etc/mono/config"
+# The game's own libraries by their names here too: FNA.dll.config and Celeste.exe.config, beside the game's files, say
+# the same, but a player who copied Celeste.exe, FNA.dll and Content alone has neither, and the game ended at its start
+# ("DllNotFoundException: FNA3D")
+sed -e 's|\$mono_libdir/||' -e '/<\/configuration>/d' "$R/etc/mono/config" > "$O/mono/etc/mono/config"
+for x in SDL2=libSDL2-2.0.so.0 FNA3D=libFNA3D.so.0 FAudio=libFAudio.so.0 fmod=libfmod.so.10 fmodstudio=libfmodstudio.so.10; do
+    printf '\t<dllmap dll="%s" target="%s" os="!windows"/>\n' "${x%%=*}" "${x#*=}"
+done >> "$O/mono/etc/mono/config"
+echo '</configuration>' >> "$O/mono/etc/mono/config"
 cp "$R/etc/mono/4.5/machine.config" "$O/mono/etc/mono/4.5/"
 (cd "$W/celeste-native" && cp libFNA3D.so.0 libFAudio.so.0 libfmod.so.10 libfmodstudio.so.10 libfmod_SDL.so \
     libgssapi_krb5.so.2 "$O/lib/")
