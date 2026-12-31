@@ -7,9 +7,11 @@
 //   game) on CPU1 in the levels, as Maldita Castilla's launcher does: 10/j-19 16.2 ms instead of 17.2, 6/00 13.7
 //   instead of 14.2, the game's thread preempted a fifth less; on the overworld they cost the driver's thread (chapter
 //   select 56.6 ms instead of 49.8), so there they get both CPUs. PND_CPU_ISOLATE=1 (the start script's default).
+// - The game's thread that writes the save file (at a checkpoint) starts on CPU0 with the game's own priority: at 10/j-16's
+//   it had half of CPU0 for the room's first 0.6 s. On CPU1, below the driver's thread. PND_OFF_CPU0=0: left alone.
 // The start script puts back what was there when the game ends (run.sh).
 using System; using System.Collections.Generic; using System.IO; using System.Runtime.InteropServices;
-using System.Threading; using Monocle; using Celeste;
+using System.Threading; using HarmonyLib; using Monocle; using Celeste;
 
 public static class Irq
 {
@@ -17,9 +19,17 @@ public static class Irq
     static bool isolate = Environment.GetEnvironmentVariable("PND_CPU_ISOLATE") == "1";
     [DllImport("libc", SetLastError = true)] static extern int sched_setaffinity(int pid, IntPtr size, ref ulong mask);
     [DllImport("libc")] static extern int getpid();
+    [DllImport("libc")] static extern int setpriority(int which, int who, int nice);
+    static readonly bool off0 = Environment.GetEnvironmentVariable("PND_OFF_CPU0") != "0";
+
+    // in the save's own thread, which ends with the save: nothing to put back
+    static void Saving() { ulong own = 2; sched_setaffinity(0, (IntPtr)8, ref own); setpriority(0, 0, 0); }
 
     public static void Install()
     {
+        if (off0)
+            try { new Harmony("pinedra.save").Patch(AccessTools.Method(typeof(UserIO), "SaveThread"), prefix: new HarmonyMethod(typeof(Irq), nameof(Saving))); }
+            catch (Exception e) { Console.WriteLine("Irq: the save's thread: " + e.Message); }
         if (Environment.GetEnvironmentVariable("PND_USB_IRQ") != "0")
             try
             {
@@ -35,6 +45,7 @@ public static class Irq
     static void Watch()
     {
         bool? was = null;
+        if (off0) { ulong own = 2; sched_setaffinity(0, (IntPtr)8, ref own); }       // this thread's own work too
         while (true)
         {
             Thread.Sleep(250);
