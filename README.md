@@ -45,6 +45,7 @@ Firelight Technologies Pty Ltd.
 | `fmod_sdl-rate.patch` | FMOD_SDL: FMOD mixes at `PND_FMOD_RATE` (24000; 0: FMOD's 48000), which takes a fifth of a core less |
 | `src/fsbfad.c` | The banks' converter (`prepare.sh`) |
 | `src/celfont.c` | The text's larger face (`prepare.sh`): Renogare's 192 face out of the GUI atlas, each glyph resampled (Lanczos) to the size, its metrics and kerning scaled |
+| `build.sh`: `mono/etc/mono/config` | Mono finds the game's libraries (SDL2, FNA3D, FAudio, FMOD) by its own configuration too, not only by `FNA.dll.config` and `Celeste.exe.config` beside the game's files: `Celeste.exe`, `FNA.dll` and `Content/` alone are enough |
 | `src/gssapi_stub.c` | `libgssapi_krb5.so.2`, which Mono's `libmono-native.so` needs and the MiSTer has not |
 
 Diagnostics (environment): `CEL_PLAIN=1` the game's own drawing, `CEL_FAST=N` a mask of Fast's parts,
