@@ -461,6 +461,29 @@ public static unsafe partial class Fast
         long at = Cost.Now(); Calm c; if (!calm.TryGetValue(s, out c)) Surface_Build(s, false); else if (c.now) Surface_Build(s, true); at = Cost.Part("water mesh", at, s.mesh.Length);
         GFX.DrawVertices(camera.Matrix, s.mesh, s.mesh.Length); Cost.Part("water draw", at, s.mesh.Length);
     }
+    // the mesh, six vertices a piece (corners 0, 1, 2 and 4, as a sprite's), as sprites of the atlas's white pixel; what is out of view or has no colour is passed over
+    static void Surface_Batch(Water.Surface s, Camera c)
+    {
+        SpriteBatch b = Draw.SpriteBatch; int from = b.numSprites, n = from, count = s.mesh.Length / 6; if (count == 0) return; Batch_Room(b, count);
+        MTexture pixel = Draw.Pixel; Texture2D t = pixel.Texture.Texture; float u = (pixel.ClipRect.X + 0.5f) / t.Width, v = (pixel.ClipRect.Y + 0.5f) / t.Height;
+        bool plain = c.Zoom == 1f && c.Angle == 0f; float x0 = c.Position.X - 2f, y0 = c.Position.Y - 2f, x1 = x0 + 324f, y1 = y0 + 184f; Texture2D[] of = b.textureInfo;
+        fixed (void* to = &b.vertexInfo[0]) fixed (VertexPositionColor* mesh = s.mesh)
+        {
+            var q = (VertexPositionColorTexture*)to + n * 4; VertexPositionColor* a = mesh;
+            for (int i = 0; i < count; i++, a += 6)
+            {
+                if ((a[0].Color.PackedValue | a[1].Color.PackedValue | a[2].Color.PackedValue | a[4].Color.PackedValue) == 0) continue;
+                if (plain)
+                {
+                    float ax = a[0].Position.X, bx = a[1].Position.X, cx = a[2].Position.X, dx = a[4].Position.X, ay = a[0].Position.Y, by = a[1].Position.Y, cy = a[2].Position.Y, dy = a[4].Position.Y;
+                    if (ax < x0 && bx < x0 && cx < x0 && dx < x0 || ax > x1 && bx > x1 && cx > x1 && dx > x1 || ay < y0 && by < y0 && cy < y0 && dy < y0 || ay > y1 && by > y1 && cy > y1 && dy > y1) continue;
+                }
+                for (int k = 0; k < 4; k++) { VertexPositionColor* p = a + (k == 3 ? 4 : k); q[k].Position = p->Position; q[k].Color = p->Color; q[k].TextureCoordinate.X = u; q[k].TextureCoordinate.Y = v; }
+                of[n++] = t; q += 4;
+            }
+        }
+        b.numSprites = n;
+    }
     static bool Seen(Water.Surface s, Camera c)
     {
         const float more = 100f;        // rays reach 90 down and 38 to the side
@@ -472,7 +495,19 @@ public static unsafe partial class Fast
         Rectangle fill = w.fill; Draw.Rect(w.X + fill.X, w.Y + fill.Y, fill.Width, fill.Height, Water.FillColor);
         Camera c = ((Level)w.Scene).Camera; bool any = false; for (int i = 0; i < w.Surfaces.Count; i++) any |= Seen(w.Surfaces[i], c);
         if (!any) return;
-        long at = Cost.Now(); GameplayRenderer.End(); Cost.Part("water: sprites before it", at); for (int i = 0; i < w.Surfaces.Count; i++) if (Seen(w.Surfaces[i], c)) w.Surfaces[i].Render(c); GameplayRenderer.Begin();
+        long at = Cost.Now();
+        if ((parts2 & 128) != 0 && Batch_Open(Draw.SpriteBatch, c.Matrix))
+        {
+            for (int i = 0; i < w.Surfaces.Count; i++)
+            {
+                Water.Surface s = w.Surfaces[i]; if (!Seen(s, c)) continue;
+                Calm k; if (!calm.TryGetValue(s, out k)) Surface_Build(s, false); else if (k.now) Surface_Build(s, true);
+                if (tentCheck && ++batchAsked % 31 == 0) Batch_Check("water", () => GFX.DrawVertices(c.Matrix, s.mesh, s.mesh.Length), () => Surface_Batch(s, c));
+                Surface_Batch(s, c);
+            }
+            Cost.Part("water into the batch", at); return;
+        }
+        GameplayRenderer.End(); Cost.Part("water: sprites before it", at); for (int i = 0; i < w.Surfaces.Count; i++) if (Seen(w.Surfaces[i], c)) w.Surfaces[i].Render(c); GameplayRenderer.Begin();
     }
     sealed class Cells { public int[] of; }     // x, y, width, height of each rectangle, from the water's corner
     static readonly ConditionalWeakTable<Water, Cells> cells = new ConditionalWeakTable<Water, Cells>();
