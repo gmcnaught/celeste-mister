@@ -1,9 +1,12 @@
-// Idle.cs: parts 2 and 4 (the lightnings' edges as drawn) of CEL_FAST2, rooms with hundreds of things far from the view (Farewell j-16: 299 lightnings, 150 pieces of
+// Idle.cs: parts 2, 4 (the lightnings' edges as drawn) and 8 of CEL_FAST2, rooms with hundreds of things far from the view (Farewell j-16: 299 lightnings, 150 pieces of
 // debris, 99 floating blocks, five of them near the player). The game asks each of them in every frame; here
 // - a lightning is asked first whether it is in view, which is four comparisons: when that is what it has already, the game's timers
 //   (two divisions and two roundings each) could change nothing. The same for the renderer's edges;
 // - a piece of debris out of view keeps its place, turn and phase, but the sines of the phase are taken only when it is drawn;
 // - floating blocks look for riders only in a frame in which one of the group moves by a pixel: they decide nothing but who moves first.
+// Part 8: dust that stands still, as the game updates it, but without the timers and questions that could change nothing (its eyes
+// in view, a shake, and dust not seen yet that comes into view: the game's own); and whether dust is in view, asked with the camera's
+// edges worked out once (Dust.cs).
 // CEL_FASTCHECK=1 does the game's own beside it and counts differences.
 using System; using System.Collections.Generic; using System.Runtime.CompilerServices;
 using Microsoft.Xna.Framework; using Microsoft.Xna.Framework.Graphics; using Celeste; using Monocle;
@@ -21,6 +24,12 @@ public static unsafe partial class Fast
     // what Look finds: a lightning that stands still (one that moves has a coroutine), debris as the game makes it
     static bool Idle_Look(Entity e, Type t, List<Component> c, ref Row r)
     {
+        if ((parts2 & 8) != 0 && t == typeof(DustStaticSpinner))
+        {
+            var d = (DustStaticSpinner)e; bool mine = false; if (d.Sprite == null || d.Sprite.GetType() != typeof(DustGraphic)) return false;
+            for (int i = 0; i < c.Count; i++) if (c[i] == d.Sprite) mine = c[i].Active; else if (c[i].Active) return false;
+            if (!mine) return false; r.kind = 7; r.n = c.Count; return true;
+        }
         if (!idle) return false;
         if (t == typeof(Lightning))
         {
@@ -33,6 +42,26 @@ public static unsafe partial class Fast
             r.kind = 6; r.stale = true; return true;
         }
         return false;
+    }
+
+    static void Dust_Update(int i, DustStaticSpinner d)
+    {
+        DustGraphic g = d.Sprite; bool inView = Dust_In(g);
+        if (g.shakeTimer > 0f || d.Components.components.Count != rows[i].n || !g.Active || inView && (g.eyesExist || !g.Estableshed && g.nodes.Count <= 0)) { d.Update(); return; }
+        float dt = Engine.DeltaTime, timer = g.timer + dt * 0.6f; List<DustGraphic.Node> n = g.nodes;
+        if (check)
+        {
+            float r = n.Count > 0 ? n[0].Rotation + dt * 0.5f : 0f; bool c = Dust_Near(d); d.Update(); idleAsked++;
+            if (g.timer != timer || n.Count > 0 && n[0].Rotation != r || c != d.Collidable) { idleWrong++; idleWorst = Math.Max(idleWorst, Math.Abs(g.timer - timer)); } Idle_Tell(); return;
+        }
+        g.timer = timer; if (g.eyesExist && g.blink != null) g.blink.Update();
+        if (n.Count > 0 || g.Estableshed) for (int k = 0; k < n.Count; k++) n[k].Rotation += dt * 0.5f;
+        if (g.Estableshed) d.Collidable = Dust_Near(d);
+    }
+    static bool Dust_Near(DustStaticSpinner d)
+    {
+        if (!d.Sprite.Estableshed || !d.Scene.OnInterval(0.05f, d.offset)) return d.Collidable; Player p = d.Scene.Tracker.GetEntity<Player>(); if (p == null) return d.Collidable;
+        return Math.Abs(p.X - d.X) < 128f && Math.Abs(p.Y - d.Y) < 128f;
     }
 
     static void Lightning_Update(int i, Entity e)
@@ -126,18 +155,17 @@ public static unsafe partial class Fast
 
     // ---- CEL_FASTCHECK
     static long idleAsked, idleWrong; static ulong idleSaid; static float idleWorst;
-    static void Idle_Tell() { if (Engine.FrameCounter < idleSaid + 600) return; idleSaid = Engine.FrameCounter; Console.Error.WriteLine("idle check: " + idleAsked + " asked, wrong " + idleWrong + ", debris off by at most " + idleWorst); }
-    sealed class Shadow { public float counter, turn; public Vector2 at; }
-    static readonly ConditionalWeakTable<FloatingDebris, Shadow> shadows = new ConditionalWeakTable<FloatingDebris, Shadow>();
-    static Shadow Shadow_Before(FloatingDebris d, float dt)       // as the game's own update has it
+    static void Idle_Tell() { if (Engine.FrameCounter < idleSaid + 600) return; idleSaid = Engine.FrameCounter; Console.Error.WriteLine("idle check: " + idleAsked + " asked, wrong " + idleWrong + ", a value off by at most " + idleWorst); }
+    sealed class Shadow { public float counter, turn; public Vector2 at, push; }
+    static Shadow Shadow_Before(FloatingDebris d, float dt)       // what the game's own update makes of it, and then all as it was
     {
-        Shadow s; if (!shadows.TryGetValue(d, out s)) { s = new Shadow { counter = d.sine.counter }; shadows.Add(d, s); }
-        s.counter = (s.counter + (float)Math.PI * 2f * d.sine.Frequency * d.sine.Rate * dt + Around) % Around; s.turn = d.image.Rotation + d.rotateSpeed * dt;
-        s.at = d.pushOut != Vector2.Zero ? d.Position + d.pushOut * dt : Calc.Approach(d.Position, d.start, 6f * dt); return s;
+        Vector2 at = d.Position, push = d.pushOut; float mult = d.accelMult, turn = d.image.Rotation, y = d.image.Y, counter = d.sine.counter, v = d.sine.Value, v2 = d.sine.ValueOverTwo, v3 = d.sine.TwoValue;
+        d.Update(); var s = new Shadow { counter = d.sine.counter, turn = d.image.Rotation, at = d.Position, push = d.pushOut };
+        d.Position = at; d.pushOut = push; d.accelMult = mult; d.image.Rotation = turn; d.image.Y = y; d.sine.counter = counter; d.sine.Value = v; d.sine.ValueOverTwo = v2; d.sine.TwoValue = v3; return s;
     }
     static void Shadow_After(FloatingDebris d, Shadow s)
     {
-        idleAsked++; float off = Math.Max(Math.Abs(s.counter - d.sine.counter), Math.Max(Math.Abs(s.turn - d.image.Rotation), Math.Max(Math.Abs(s.at.X - d.Position.X), Math.Abs(s.at.Y - d.Position.Y))));
+        idleAsked++; float off = Math.Max(Math.Abs(s.counter - d.sine.counter), Math.Max(Math.Abs(s.turn - d.image.Rotation), Math.Max(Math.Max(Math.Abs(s.at.X - d.Position.X), Math.Abs(s.at.Y - d.Position.Y)), Math.Max(Math.Abs(s.push.X - d.pushOut.X), Math.Abs(s.push.Y - d.pushOut.Y)))));
         if (off > idleWorst) idleWorst = off; if (off > 0f) idleWrong++;
     }
 }

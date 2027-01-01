@@ -125,7 +125,7 @@ public static unsafe partial class Fast
 
     // Beside the list, for decals that are nothing but a picture and for clutter: what they are and how far their picture reaches from their position. Those out of sight need no look at anything but their position,
     // and a decal of one picture needs no update. In the list's order; an entity that came or went moves the rest
-    struct Row { public Entity e; public int kind; public float l, t, r, b; public bool stale; }      // kind 1 clutter, 2 decal, 3 decal with more than one picture, 4 crystal spinner, 5 lightning, 6 debris (Idle.cs)
+    struct Row { public Entity e; public int kind; public float l, t, r, b; public bool stale; public int n; }      // kind 1 clutter, 2 decal, 3 decal with more than one picture, 4 crystal spinner, 5 lightning, 6 debris, 7 dust (Idle.cs)
     static Row[] rows = new Row[0], older = new Row[0]; static int rowCount; static EntityList rowsOf; public static int unseen;
     static Camera eye;
     static void Rows(EntityList l, Items<Entity> o)
@@ -166,12 +166,13 @@ public static unsafe partial class Fast
             if (!e.Visible && eye != null) { Vector2 c = eye.position; float x = e.Position.X, y = e.Position.Y; if (!(x > c.X - 16f && y > c.Y - 16f && x < c.X + 320f + 16f && y < c.Y + 180f + 16f)) { e.Collidable = false; var f = ((CrystalStaticSpinner)e).filler; if (f != null) f.Position = e.Position; return; } }
             e.Update(); return;
         }
+        if (kind == 7) { Dust_Update(i, (DustStaticSpinner)e); return; }
         if (kind == 5) { Lightning_Update(i, e); return; } if (kind == 6) { Debris_Update(i, (FloatingDebris)e); return; }
         if (kind == 0) e.Update(); else if (kind == 1) Clutter_Move((ClutterBlock)e); else { var d = (Decal)e; if (d.animated) { d.frame += d.AnimationSpeed * Engine.DeltaTime; d.frame %= d.textures.Count; } }
     }
     public static void RenderOne(int i, Entity e)
     {
-        int kind = i < rowCount && (object)rows[i].e == (object)e ? rows[i].kind : 0; if (kind == 0 || kind == 4 || kind == 5) { e.Render(); return; } if (kind == 6) { Debris_Render(i, (FloatingDebris)e); return; }
+        int kind = i < rowCount && (object)rows[i].e == (object)e ? rows[i].kind : 0; if (kind == 0 || kind == 4 || kind == 5 || kind == 7) { e.Render(); return; } if (kind == 6) { Debris_Render(i, (FloatingDebris)e); return; }
         if (cull) { float x = e.Position.X, y = e.Position.Y; if (x + rows[i].r < left || x + rows[i].l > right || y + rows[i].b < top || y + rows[i].t > bottom) { unseen++; return; } }
         if (kind == 1) Image_Render(((ClutterBlock)e).Image); else { var d = (Decal)e; C6(d.textures[(int)d.frame], d.Position, Color.White, d.scale); }
     }
@@ -455,7 +456,11 @@ public static unsafe partial class Fast
             }
         }
     }
-    static void Surface_Render(Water.Surface s, Camera camera) { Calm c; if (!calm.TryGetValue(s, out c)) Surface_Build(s, false); else if (c.now) Surface_Build(s, true); GFX.DrawVertices(camera.Matrix, s.mesh, s.mesh.Length); }
+    static void Surface_Render(Water.Surface s, Camera camera)
+    {
+        long at = Cost.Now(); Calm c; if (!calm.TryGetValue(s, out c)) Surface_Build(s, false); else if (c.now) Surface_Build(s, true); at = Cost.Part("water mesh", at, s.mesh.Length);
+        GFX.DrawVertices(camera.Matrix, s.mesh, s.mesh.Length); Cost.Part("water draw", at, s.mesh.Length);
+    }
     static bool Seen(Water.Surface s, Camera c)
     {
         const float more = 100f;        // rays reach 90 down and 38 to the side
@@ -467,7 +472,7 @@ public static unsafe partial class Fast
         Rectangle fill = w.fill; Draw.Rect(w.X + fill.X, w.Y + fill.Y, fill.Width, fill.Height, Water.FillColor);
         Camera c = ((Level)w.Scene).Camera; bool any = false; for (int i = 0; i < w.Surfaces.Count; i++) any |= Seen(w.Surfaces[i], c);
         if (!any) return;
-        GameplayRenderer.End(); for (int i = 0; i < w.Surfaces.Count; i++) if (Seen(w.Surfaces[i], c)) w.Surfaces[i].Render(c); GameplayRenderer.Begin();
+        long at = Cost.Now(); GameplayRenderer.End(); Cost.Part("water: sprites before it", at); for (int i = 0; i < w.Surfaces.Count; i++) if (Seen(w.Surfaces[i], c)) w.Surfaces[i].Render(c); GameplayRenderer.Begin();
     }
     sealed class Cells { public int[] of; }     // x, y, width, height of each rectangle, from the water's corner
     static readonly ConditionalWeakTable<Water, Cells> cells = new ConditionalWeakTable<Water, Cells>();

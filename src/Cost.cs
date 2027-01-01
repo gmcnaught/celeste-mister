@@ -28,6 +28,9 @@ static class Cost
         }
         if (s != null) { long n = Stopwatch.GetTimestamp(); s.ticks += n - at; s.now += n - at; s.sprites += Fast.drawn - had; }
     }
+    // parts of our own methods, which Harmony cannot time: at = Now(); ...; at = Part("name", at)
+    public static long Now() { return on ? Stopwatch.GetTimestamp() : 0; }
+    public static long Part(string name, long at, int count = 0) { if (!on) return 0; long n = Stopwatch.GetTimestamp(); Sum s = Get("part " + name); s.ticks += n - at; s.now += n - at; s.calls++; s.sprites += count; return Stopwatch.GetTimestamp(); }
     static void Before(out long __state) { __state = Stopwatch.GetTimestamp(); }
     static void After(long __state, MethodBase __originalMethod) { Sum s = steps[__originalMethod]; long d = Stopwatch.GetTimestamp() - __state; s.ticks += d; s.now += d; s.calls++; }
     // CEL_COSTFRAME=N: what took the time in each frame whose update took more than N ms
