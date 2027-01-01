@@ -9,6 +9,10 @@
 //   select 56.6 ms instead of 49.8), so there they get both CPUs. PND_CPU_ISOLATE=1 (the start script's default).
 // - The game's thread that writes the save file (at a checkpoint) starts on CPU0 with the game's own priority: at 10/j-16's
 //   it had half of CPU0 for the room's first 0.6 s. On CPU1, below the driver's thread. PND_OFF_CPU0: a sum of 1 this, 2 the next; 3 both, 0 none.
+//   Only in play: a save the game waits for (a chapter's end, the options closed, the menus) is left as the game starts it.
+// - The first save of a start: its code runs for the first time, in the game's thread (writing the XML) and in the save's
+//   own (reading it back), which took 2.0 to 2.5 s on CPU1, without the pause menu until it ends. So once before, into memory
+//   only, while the first level loads. CEL_SAVE_FIRST=0: without.
 // - FMOD Studio's threads: FMOD makes them real-time, and one works 14 to 20 ms at a time, up to several times a second, on
 //   CPU0: the game's frame waits for it. In the levels they are on CPU1, not real-time and below the driver's thread: frames
 //   over 20 ms in play 10/j-16 3 % instead of 12, 7/d-11 14 instead of 26, 3B/08 2.7 instead of 6. Not in chapter 6, whose
@@ -30,13 +34,30 @@ public static class Irq
     static readonly int off0 = int.Parse(Environment.GetEnvironmentVariable("PND_OFF_CPU0") ?? "3");
 
     // in the save's own thread, which ends with the save: nothing to put back
-    static void Saving() { ulong own = 2; sched_setaffinity(0, (IntPtr)8, ref own); setpriority(0, 0, 0); }
+    static void Saving() { var l = Engine.Scene as Level; if (l == null || l.Paused) return; ulong own = 2; sched_setaffinity(0, (IntPtr)8, ref own); setpriority(0, 0, 0); }
+
+    // the first save's code, run while the first level loads (LevelLoader's thread has the first CPU with the game's own)
+    static int first;
+    static void Loading() { if (Interlocked.Exchange(ref first, 1) == 0) new Thread(First) { IsBackground = true, Name = "pnd_save" }.Start(); }
+    static void First()
+    {
+        ulong own = 2; sched_setaffinity(0, (IntPtr)8, ref own); var w = System.Diagnostics.Stopwatch.StartNew();
+        // with the session, which the loader puts into the save at about its middle
+        while ((SaveData.Instance == null || SaveData.Instance.CurrentSession == null) && w.ElapsedMilliseconds < 10000) Thread.Sleep(10);
+        long from = w.ElapsedMilliseconds;
+        try { Twice(SaveData.Instance); Twice(Settings.Instance); Console.WriteLine("Irq: the first save's code run in " + (w.ElapsedMilliseconds - from) + " ms"); }
+        catch (Exception e) { Console.WriteLine("Irq: the first save's code: " + e.Message); }       // the level changed it meanwhile: the save itself is not touched
+    }
+    static void Twice<T>(T what) where T : class { if (what != null) using (var m = new MemoryStream(UserIO.Serialize(what))) new System.Xml.Serialization.XmlSerializer(typeof(T)).Deserialize(m); }
 
     public static void Install()
     {
         if ((off0 & 1) != 0)
             try { new Harmony("pinedra.save").Patch(AccessTools.Method(typeof(UserIO), "SaveThread"), prefix: new HarmonyMethod(typeof(Irq), nameof(Saving))); }
             catch (Exception e) { Console.WriteLine("Irq: the save's thread: " + e.Message); }
+        if (Environment.GetEnvironmentVariable("CEL_SAVE_FIRST") != "0")
+            try { new Harmony("pinedra.savefirst").Patch(AccessTools.Method(typeof(LevelLoader), "LoadingThread"), prefix: new HarmonyMethod(typeof(Irq), nameof(Loading))); }
+            catch (Exception e) { Console.WriteLine("Irq: the first save: " + e.Message); }
         if (Environment.GetEnvironmentVariable("PND_USB_IRQ") != "0")
             try
             {
