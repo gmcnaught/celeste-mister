@@ -36,6 +36,91 @@ public static unsafe partial class Fast
         if ((parts & 536870912) == 0) return;
         Swap(typeof(ReflectionTentacles), "UpdateVertices", nameof(Tent_Note));
         Swap(typeof(ReflectionTentacles), "Render", nameof(Tent_Render));
+        if ((parts2 & 16) != 0) Swap(typeof(ReflectionTentacles), "Update", nameof(Tent_Update));
+    }
+
+    // Part 16 of CEL_FAST2: ReflectionTentacles.Update with the same sums, but what is the same for a layer's 37 tentacles worked out once, and
+    // the share of its way that a tentacle goes in a frame (a power of the frame's time, 150 of them a frame in 6B) only when that time changes
+    static void Tent_Update(ReflectionTentacles t)
+    {
+        t.soundDelay -= Engine.DeltaTime;
+        if (t.slideUntilIndex > t.Index)
+        {
+            t.player = t.Scene.Tracker.GetEntity<Player>();
+            if (t.player != null)
+            {
+                Vector2 v = (t.p = Calc.ClosestPointOnLine(t.Nodes[t.Index] - t.outwards * 10000f, t.Nodes[t.Index] + t.outwards * 10000f, t.player.Center));
+                if ((v - t.Nodes[t.Index]).Length() < 32f) { t.Retreat(); t.outwards = (t.Nodes[t.Index - 1] - t.Nodes[t.Index]).SafeNormalize(); }
+                else Tent_Move(t, v - t.outwards * 190f, false);
+            }
+        }
+        else
+        {
+            FinalBoss boss = t.Scene.Tracker.GetEntity<FinalBoss>(); t.player = t.Scene.Tracker.GetEntity<Player>();
+            if (boss == null && t.player != null && t.Index < t.Nodes.Count - 1)
+            {
+                Vector2 v = (t.p = Calc.ClosestPointOnLine(t.Nodes[t.Index], t.Nodes[t.Index] + t.outwards * 10000f, t.player.Center));
+                if ((t.Nodes[t.Index] - v).Length() < t.fearDistance) t.Retreat();
+            }
+            if (t.Index > 0)
+            {
+                t.ease = Calc.Approach(t.ease, 1f, (float)((t.Index != t.Nodes.Count - 1) ? 1 : 2) * Engine.DeltaTime);
+                t.outwards = Calc.AngleToVector(Calc.AngleLerp(t.lastOutwards.Angle(), (t.Nodes[t.Index - 1] - t.Nodes[t.Index]).Angle(), Ease.QuadOut(t.ease)), 1f);
+                Tent_Move(t, t.Nodes[t.Index], true);
+            }
+            else Tent_Move(t, t.Nodes[t.Index], false);
+        }
+        if (t.Index == t.Nodes.Count - 1)
+        {
+            Color color = t.color * (1f - t.ease); VertexPositionColorTexture[] v = t.vertices;
+            if (v[0].Color != color) for (int j = 0; j < v.Length; j++) v[j].Color = color;      // all of them have one colour
+        }
+        t.UpdateVertices();
+    }
+    sealed class TentPace { public float dt = -1f; public float[] of = new float[0]; }
+    static readonly ConditionalWeakTable<ReflectionTentacles, TentPace> tentPaces = new ConditionalWeakTable<ReflectionTentacles, TentPace>();
+    static long tentMoved, tentMovedWrong; static float tentMovedOff;
+    // MoveTentacles, or with lerp the loop of Update once the tentacles have drawn back
+    static void Tent_Move(ReflectionTentacles t, Vector2 to, bool lerp)
+    {
+        int n = t.tentacleCount; float dt = Engine.DeltaTime; TentPace c = tentPaces.GetValue(t, k => new TentPace());
+        if (c.dt != dt || c.of.Length != n) { if (c.of.Length != n) c.of = new float[n]; for (int i = 0; i < n; i++) c.of[i] = 1f - (float)Math.Pow(0.1f * t.tentacles[i].Approach, dt); c.dt = dt; }
+        ReflectionTentacles.Tentacle[] was = tentCheck ? (ReflectionTentacles.Tentacle[])t.tentacles.Clone() : null;
+        Vector2 o = t.outwards, side = o.Perpendicular(), from = to - o * t.offset, near = from; if (t.player != null) near = Calc.ClosestPointOnLine(from - side * 200f, from + side * 200f, t.player.Position);
+        float along = 0f; float[] pace = c.of;
+        fixed (ReflectionTentacles.Tentacle* all = &t.tentacles[0])
+        for (int i = 0; i < n; i++)
+        {
+            ReflectionTentacles.Tentacle* q = all + i; float k = -220f + along + q->Width * 0.5f, x = from.X + side.X * k, y = from.Y + side.Y * k, dx = near.X - x, dy = near.Y - y, far = (float)Math.Sqrt(dx * dx + dy * dy);
+            x += o.X * far * 0.6f; y += o.Y * far * 0.6f;
+            if (lerp && q->LerpPercent < 1f) { q->LerpPercent += dt / q->LerpDuration; q->Position = Vector2.Lerp(q->LerpPositionFrom, new Vector2(x, y), Ease.CubeInOut(q->LerpPercent)); }
+            else { float s = pace[i]; q->Position.X += (x - q->Position.X) * s; q->Position.Y += (y - q->Position.Y) * s; }
+            along += q->Width;
+        }
+        if (was != null) Tent_MoveCheck(t, to, lerp, was, dt);
+    }
+    // CEL_TENTCHECK: the game's own MoveTentacles and TargetTentaclePosition from where the tentacles were; theirs stays
+    static void Tent_MoveCheck(ReflectionTentacles t, Vector2 to, bool lerp, ReflectionTentacles.Tentacle[] was, float dt)
+    {
+        ReflectionTentacles.Tentacle[] ours = t.tentacles; t.tentacles = was;
+        if (!lerp) t.MoveTentacles(to);
+        else
+        {
+            float num = 0f;
+            for (int i = 0; i < t.tentacleCount; i++)
+            {
+                Vector2 v = t.TargetTentaclePosition(was[i], to, num);
+                if (was[i].LerpPercent < 1f) { was[i].LerpPercent += dt / was[i].LerpDuration; was[i].Position = Vector2.Lerp(was[i].LerpPositionFrom, v, Ease.CubeInOut(was[i].LerpPercent)); }
+                else was[i].Position += (v - was[i].Position) * (1f - (float)Math.Pow(0.1f * was[i].Approach, dt));
+                num += was[i].Width;
+            }
+        }
+        for (int i = 0; i < t.tentacleCount; i++)
+        {
+            float off = Math.Max(Math.Abs(was[i].Position.X - ours[i].Position.X), Math.Max(Math.Abs(was[i].Position.Y - ours[i].Position.Y), Math.Abs(was[i].LerpPercent - ours[i].LerpPercent)));
+            tentMoved++; if (off > 0f) tentMovedWrong++; if (off > tentMovedOff) tentMovedOff = off;
+        }
+        if (tentMoved % 88800 < t.tentacleCount) Console.Error.WriteLine("tentacle places: " + tentMoved + " compared, " + tentMovedWrong + " differ, by at most " + tentMovedOff);
     }
 
     // in place of UpdateVertices
@@ -82,7 +167,7 @@ public static unsafe partial class Fast
         Vector2 a = Vector2.Transform(Vector2.Zero, inv), b = Vector2.Transform(new Vector2(vp.Width, 0f), inv), d = Vector2.Transform(new Vector2(0f, vp.Height), inv), e = Vector2.Transform(new Vector2(vp.Width, vp.Height), inv);
         float x0 = Math.Min(Math.Min(a.X, b.X), Math.Min(d.X, e.X)) - 2f, x1 = Math.Max(Math.Max(a.X, b.X), Math.Max(d.X, e.X)) + 2f;
         float y0 = Math.Min(Math.Min(a.Y, b.Y), Math.Min(d.Y, e.Y)) - 2f, y1 = Math.Max(Math.Max(a.Y, b.Y), Math.Max(d.Y, e.Y)) + 2f;
-        int n = Tent_Write(t, c, t.vertices, x0, y0, x1, y1, tentCheck ? tentKept : null);
+        long at = Cost.Now(); int n = Tent_Write(t, c, t.vertices, x0, y0, x1, y1, tentCheck ? tentKept : null);
         if (tentCheck) Tent_Check(t, c, n, x0, y0, x1, y1);
         VertexPositionColorTexture[] v = t.vertices; Texture2D tex = t.arms[0][0].Texture.Texture;
         // the next layer, when the level draws nothing between the two: one draw for both
@@ -95,11 +180,12 @@ public static unsafe partial class Fast
             Array.Copy(t.vertices, 0, tentBoth, 0, n); Array.Copy(next.vertices, 0, tentBoth, n, n2);
             v = tentBoth; n += n2; tentDrawn = next; tentDrawnAt = Engine.FrameCounter;
         }
+        at = Cost.Part("tentacle vertices", at, n);
         if (n > 0)
         {
-            GameplayRenderer.End();
+            GameplayRenderer.End(); at = Cost.Part("tentacles: sprites before them", at);
             Engine.Graphics.GraphicsDevice.Textures[0] = tex;
-            GFX.DrawVertices(m, v, n, GFX.FxTexture);
+            GFX.DrawVertices(m, v, n, GFX.FxTexture); Cost.Part("tentacles draw", at, n);
             GameplayRenderer.Begin();
         }
     }
@@ -115,12 +201,21 @@ public static unsafe partial class Fast
         return null;
     }
 
+    // the sine between two entries of a table of 4096 a turn, off by at most 3e-7 (2e-6 of a pixel of an arm's sway) and its argument's rounding, which the game's has too
+    static readonly float[] tentSines = Tent_Sines();
+    static float[] Tent_Sines() { var t = new float[4098]; for (int i = 0; i < t.Length; i++) t[i] = (float)Math.Sin(i * (Math.PI * 2 / 4096)); return t; }
+    static float Tent_Sin(float a)
+    {
+        double x = a * (4096 / (Math.PI * 2)); int i = (int)x; if (x < 0.0) i--; float f = (float)(x - i); i &= 4095;
+        float p = tentSines[i]; return p + (tentSines[i + 1] - p) * f;
+    }
+
     // the vertices of the tentacles whose box reaches x0..x1, y0..y1 (all of them with an empty box), from the start of v
     static int Tent_Write(ReflectionTentacles t, TentNote c, VertexPositionColorTexture[] v, float x0, float y0, float x1, float y1, bool[] kept)
     {
         Vector2 outwards = c.outwards;
         Vector2 vector = -outwards.Perpendicular();
-        Color color = c.color; float time = c.time; bool all = x0 > x1;
+        Color color = c.color; float time = c.time; bool all = x0 > x1, table = (parts2 & 32) != 0;
         int n = 0;
         for (int i = 0; i < c.count; i++)
         {
@@ -150,7 +245,7 @@ public static unsafe partial class Fast
             fixed (VertexPositionColorTexture* pv = v) fixed (Vector2* uv = c.uv)
                 for (int j = 1; j <= 10; j++)
                 {
-                    float sin = (float)Math.Sin(tw * tentPow[j] * 2f + (w3 + tentJ05[j]));
+                    float a = tw * tentPow[j] * 2f + (w3 + tentJ05[j]), sin = table ? Tent_Sin(a) : (float)Math.Sin(a);
                     float v6x = v3x + ox + vx * sin * tentNum5[j], v6y = v3y + oy + vy * sin * tentNum5[j];
                     float v7x = vector2.X * tentOne[j], v7y = vector2.Y * tentOne[j];
                     Tent_Q(pv, ref n, v6x - v7x, v6y - v7y, v3x - v4x, v3y - v4y, v3x + v4x, v3y + v4y, v6x + v7x, v6y + v7y, uv + u + j * 4, color, x0, y0, x1, y1, kept, i * 11 + j);
@@ -192,6 +287,7 @@ public static unsafe partial class Fast
     static bool[] tentKept = new bool[1100];
     static VertexPositionColorTexture[] tentRef = new VertexPositionColorTexture[0];
     static long tcDrawn, tcDiffer, tcLeft, tcLeftIn, tcTentacles, tcKept; static int tcFrames;
+    static float tcOff;
     static void Tent_Check(ReflectionTentacles t, TentNote c, int n, float x0, float y0, float x1, float y1)
     {
         if (tentRef.Length < t.vertices.Length) tentRef = new VertexPositionColorTexture[t.vertices.Length];
@@ -206,7 +302,7 @@ public static unsafe partial class Fast
                 if (tentKept[i * 11 + qd])
                 {
                     any = true;
-                    for (int q = 0; q < 6; q++, k++) { tcDrawn++; var x = t.vertices[k]; var y = tentRef[r0 + q]; if (x.Position != y.Position || x.TextureCoordinate != y.TextureCoordinate || x.Color != y.Color) tcDiffer++; }
+                    for (int q = 0; q < 6; q++, k++) { tcDrawn++; var x = t.vertices[k]; var y = tentRef[r0 + q]; tcOff = Math.Max(tcOff, Math.Max(Math.Abs(x.Position.X - y.Position.X), Math.Abs(x.Position.Y - y.Position.Y))); if (x.Position != y.Position || x.TextureCoordinate != y.TextureCoordinate || x.Color != y.Color) tcDiffer++; }
                 }
                 else
                     for (int q = 0; q < 6; q += 3)
@@ -218,7 +314,7 @@ public static unsafe partial class Fast
             if (any) tcKept++;
         }
         if (k != n || m != c.count * 66) tcDiffer += 1000000;
-        if (++tcFrames % 2400 == 0) Console.Error.WriteLine("tentacle check: " + tcTentacles + " tentacles, " + tcKept + " drawn; " + tcDrawn + " vertices drawn, " + tcDiffer + " differ from the game's; " + tcLeft + " triangles left out, " + tcLeftIn + " of them reach the view");
+        if (++tcFrames % 2400 == 0) Console.Error.WriteLine("tentacle check: " + tcTentacles + " tentacles, " + tcKept + " drawn; " + tcDrawn + " vertices drawn, " + tcDiffer + " differ from the game's, by at most " + tcOff + " pixels; " + tcLeft + " triangles left out, " + tcLeftIn + " of them reach the view");
     }
 
     // ReflectionTentacles.UpdateVertices and Quad of the game, into v
