@@ -461,29 +461,31 @@ public static unsafe partial class Fast
         long at = Cost.Now(); Calm c; if (!calm.TryGetValue(s, out c)) Surface_Build(s, false); else if (c.now) Surface_Build(s, true); at = Cost.Part("water mesh", at, s.mesh.Length);
         GFX.DrawVertices(camera.Matrix, s.mesh, s.mesh.Length); Cost.Part("water draw", at, s.mesh.Length);
     }
-    // the mesh, six vertices a piece (corners 0, 1, 2 and 4, as a sprite's), as sprites of the atlas's white pixel; what is out of view or has no colour is passed over
-    static void Surface_Batch(Water.Surface s, Camera c)
+    // a mesh without a texture, six vertices (two triangles) a piece, as sprites of the atlas's white pixel. The corners are given in a sprite's order, in which the second and
+    // the third are the ones both triangles have: 0, 1, 2, 4 for the water, 1, 0, 2, 5 for the lightnings' lines. What is out of view or has no colour is passed over
+    static void Mesh_Batch(VertexPositionColor[] from, int vertices, Camera c, int k0, int k1, int k2, int k3)
     {
-        SpriteBatch b = Draw.SpriteBatch; int from = b.numSprites, n = from, count = s.mesh.Length / 6; if (count == 0) return; Batch_Room(b, count);
+        SpriteBatch b = Draw.SpriteBatch; int n = b.numSprites, count = vertices / 6; if (count == 0) return; Batch_Room(b, count);
         MTexture pixel = Draw.Pixel; Texture2D t = pixel.Texture.Texture; float u = (pixel.ClipRect.X + 0.5f) / t.Width, v = (pixel.ClipRect.Y + 0.5f) / t.Height;
         bool plain = c.Zoom == 1f && c.Angle == 0f; float x0 = c.Position.X - 2f, y0 = c.Position.Y - 2f, x1 = x0 + 324f, y1 = y0 + 184f; Texture2D[] of = b.textureInfo;
-        fixed (void* to = &b.vertexInfo[0]) fixed (VertexPositionColor* mesh = s.mesh)
+        fixed (void* to = &b.vertexInfo[0]) fixed (VertexPositionColor* mesh = from)
         {
             var q = (VertexPositionColorTexture*)to + n * 4; VertexPositionColor* a = mesh;
             for (int i = 0; i < count; i++, a += 6)
             {
-                if ((a[0].Color.PackedValue | a[1].Color.PackedValue | a[2].Color.PackedValue | a[4].Color.PackedValue) == 0) continue;
+                VertexPositionColor* p0 = a + k0, p1 = a + k1, p2 = a + k2, p3 = a + k3; if ((p0->Color.PackedValue | p1->Color.PackedValue | p2->Color.PackedValue | p3->Color.PackedValue) == 0) continue;
                 if (plain)
                 {
-                    float ax = a[0].Position.X, bx = a[1].Position.X, cx = a[2].Position.X, dx = a[4].Position.X, ay = a[0].Position.Y, by = a[1].Position.Y, cy = a[2].Position.Y, dy = a[4].Position.Y;
+                    float ax = p0->Position.X, bx = p1->Position.X, cx = p2->Position.X, dx = p3->Position.X, ay = p0->Position.Y, by = p1->Position.Y, cy = p2->Position.Y, dy = p3->Position.Y;
                     if (ax < x0 && bx < x0 && cx < x0 && dx < x0 || ax > x1 && bx > x1 && cx > x1 && dx > x1 || ay < y0 && by < y0 && cy < y0 && dy < y0 || ay > y1 && by > y1 && cy > y1 && dy > y1) continue;
                 }
-                for (int k = 0; k < 4; k++) { VertexPositionColor* p = a + (k == 3 ? 4 : k); q[k].Position = p->Position; q[k].Color = p->Color; q[k].TextureCoordinate.X = u; q[k].TextureCoordinate.Y = v; }
+                for (int k = 0; k < 4; k++) { VertexPositionColor* p = k == 0 ? p0 : k == 1 ? p1 : k == 2 ? p2 : p3; q[k].Position = p->Position; q[k].Color = p->Color; q[k].TextureCoordinate.X = u; q[k].TextureCoordinate.Y = v; }
                 of[n++] = t; q += 4;
             }
         }
         b.numSprites = n;
     }
+    static void Mesh_Check(string what, VertexPositionColor[] v, int n, Camera c, int k0, int k1, int k2, int k3) { Batch_Check(what, () => GFX.DrawVertices(c.Matrix, v, n), () => Mesh_Batch(v, n, c, k0, k1, k2, k3)); }
     static bool Seen(Water.Surface s, Camera c)
     {
         const float more = 100f;        // rays reach 90 down and 38 to the side
@@ -502,8 +504,8 @@ public static unsafe partial class Fast
             {
                 Water.Surface s = w.Surfaces[i]; if (!Seen(s, c)) continue;
                 Calm k; if (!calm.TryGetValue(s, out k)) Surface_Build(s, false); else if (k.now) Surface_Build(s, true);
-                if (tentCheck && ++batchAsked % 31 == 0) Batch_Check("water", () => GFX.DrawVertices(c.Matrix, s.mesh, s.mesh.Length), () => Surface_Batch(s, c));
-                Surface_Batch(s, c);
+                if (tentCheck && ++batchAsked % 31 == 0) Mesh_Check("water", s.mesh, s.mesh.Length, c, 0, 1, 2, 4);
+                Mesh_Batch(s.mesh, s.mesh.Length, c, 0, 1, 2, 4);
             }
             Cost.Part("water into the batch", at); return;
         }

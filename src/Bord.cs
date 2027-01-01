@@ -23,7 +23,7 @@ using Monocle;
 
 public static unsafe partial class Fast
 {
-    // CEL_FAST2: a sum of 1 the spinners' outlines, 2 things out of view, 4 the lightnings' edges out of view, 8 dust that stands still and whether dust is in view (Idle.cs, Dust.cs), 16 where the tentacles are, 32 their arms' sines from the table, 64 they and 128 the water in the level's batch of sprites (Tent.cs, Fast.cs); -1 all
+    // CEL_FAST2: a sum of 1 the spinners' outlines, 2 things out of view, 4 the lightnings' edges out of view, 8 dust that stands still and whether dust is in view (Idle.cs, Dust.cs), 16 where the tentacles are, 32 their arms' sines from the table, 64 they, 128 the water and 256 the lightnings' lines in the level's batch of sprites (Tent.cs, Fast.cs, Idle.cs); -1 all
     static readonly int parts2 = int.Parse(Environment.GetEnvironmentVariable("CEL_FAST2") ?? "-1");
     static readonly bool bordCheck = Environment.GetEnvironmentVariable("CEL_BORDCHECK") == "1";
     static bool bordOn;

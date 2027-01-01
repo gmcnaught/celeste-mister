@@ -170,7 +170,7 @@ public static unsafe partial class Fast
         long at = Cost.Now(); Texture2D sheet = t.arms[0][0].Texture.Texture;
         if ((parts2 & 64) != 0 && Batch_Open(Draw.SpriteBatch, m))
         {
-            if (tentCheck && ++batchAsked % 31 == 0) Batch_Check("tentacles", () => { int k; fixed (VertexPositionColorTexture* pv = t.vertices) k = Tent_Write(t, c, pv, x0, y0, x1, y1, null); Engine.Graphics.GraphicsDevice.Textures[0] = sheet; if (k > 0) GFX.DrawVertices(m, t.vertices, k, GFX.FxTexture); }, () => Tent_Batch(t, c, sheet, x0, y0, x1, y1));
+            if (tentCheck && ++batchAsked % 31 == 0) Tent_BatchCheck(t, c, sheet, m, x0, y0, x1, y1);
             Tent_Batch(t, c, sheet, x0, y0, x1, y1); Cost.Part("tentacles into the batch", at, c.count); return;
         }
         int n; fixed (VertexPositionColorTexture* pv = t.vertices) n = Tent_Write(t, c, pv, x0, y0, x1, y1, tentCheck ? tentKept : null);
@@ -197,12 +197,17 @@ public static unsafe partial class Fast
     }
     // Part 64 of CEL_FAST2: the tentacles' quads into the level's batch of sprites, in their place in its order, instead of the batch's end, a draw of
     // their own and a new batch for each layer or two. A sprite's four corners are two triangles along the same diagonal as Quad's (its corners
-    // a, b, d, c), with the same texture, colour, blending and matrix. Part 128 the same for the water (Fast.cs)
+    // a, b, d, c), with the same texture, colour, blending and matrix. Part 128 the same for the water (Fast.cs), 256 for the
+    // lightnings' lines (Idle.cs)
     static void Tent_Batch(ReflectionTentacles t, TentNote c, Texture2D sheet, float x0, float y0, float x1, float y1)
     {
         SpriteBatch b = Draw.SpriteBatch; int from = b.numSprites; Batch_Room(b, c.count * 11); int n;
         fixed (void* to = &b.vertexInfo[from]) n = Tent_Write(t, c, (VertexPositionColorTexture*)to, x0, y0, x1, y1, null, true) / 4;
         Texture2D[] of = b.textureInfo; for (int i = from; i < from + n; i++) of[i] = sheet; b.numSprites = from + n;
+    }
+    static void Tent_BatchCheck(ReflectionTentacles t, TentNote c, Texture2D sheet, Matrix m, float x0, float y0, float x1, float y1)
+    {
+        Batch_Check("tentacles", () => { int k; fixed (VertexPositionColorTexture* pv = t.vertices) k = Tent_Write(t, c, pv, x0, y0, x1, y1, null); Engine.Graphics.GraphicsDevice.Textures[0] = sheet; if (k > 0) GFX.DrawVertices(m, t.vertices, k, GFX.FxTexture); }, () => Tent_Batch(t, c, sheet, x0, y0, x1, y1));
     }
     static bool Batch_Open(SpriteBatch b, Matrix m) { return b.beginCalled && b.sortMode == SpriteSortMode.Deferred && b.customEffect == null && b.blendState == BlendState.AlphaBlend && b.transformMatrix == m; }
     // as PushSprite makes room
@@ -212,6 +217,7 @@ public static unsafe partial class Fast
         Array.Resize(ref b.vertexInfo, n); Array.Resize(ref b.textureInfo, n); Array.Resize(ref b.spriteInfos, n); Array.Resize(ref b.sortedSpriteInfos, n);
     }
     // CEL_TENTCHECK: both ways onto the same colour, every 31st time, and the pixels that differ
+    static readonly Dictionary<string, int> batchOf = new Dictionary<string, int>();
     static VirtualRenderTarget batchA, batchB; static Color[] batchPa, batchPb; static int batchAsked, batchChecks; static long batchDiffer, batchPixels, batchTouched; static int batchWorst;
     static void Batch_Check(string what, Action alone, Action batch)
     {
@@ -226,7 +232,8 @@ public static unsafe partial class Fast
             Color p = batchPa[i], q = batchPb[i]; if (p != under) batchTouched++; if (p == q) continue;
             batchDiffer++; batchWorst = Math.Max(batchWorst, Math.Max(Math.Abs(p.R - q.R), Math.Max(Math.Abs(p.G - q.G), Math.Abs(p.B - q.B))));
         }
-        batchPixels += batchPa.Length; if (++batchChecks % 20 == 0) Console.Error.WriteLine("batch check (" + what + " last): " + batchChecks + " pictures, " + batchPixels + " pixels, " + batchTouched + " drawn on, " + batchDiffer + " differ, by at most " + batchWorst + " of 255");
+        int had; batchOf.TryGetValue(what, out had); batchOf[what] = had + 1;
+        batchPixels += batchPa.Length; if (++batchChecks % 20 == 0) Console.Error.WriteLine("batch check: " + batchChecks + " pictures (" + string.Join(", ", System.Linq.Enumerable.Select(batchOf, p => p.Key + " " + p.Value)) + "), " + batchPixels + " pixels, " + batchTouched + " drawn on, " + batchDiffer + " differ, by at most " + batchWorst + " of 255");
     }
 
     static ReflectionTentacles tentDrawn; static ulong tentDrawnAt;

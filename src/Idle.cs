@@ -114,7 +114,13 @@ public static unsafe partial class Fast
             }
             Lightning_Lines(ref n, ref r.edgeVerts, d, p, seed, now, thick, curve);
         }
-        if (n > 0) { GameplayRenderer.End(); GFX.DrawVertices(camera.Matrix, r.edgeVerts, n); GameplayRenderer.Begin(); }
+        if (n <= 0) return;
+        if ((parts2 & 256) != 0 && Batch_Open(Draw.SpriteBatch, camera.Matrix))
+        {
+            if (tentCheck && ++batchAsked % 31 == 0) Mesh_Check("lightnings", r.edgeVerts, n, camera, 1, 0, 2, 5);
+            Mesh_Batch(r.edgeVerts, n, camera, 1, 0, 2, 5); return;
+        }
+        GameplayRenderer.End(); GFX.DrawVertices(camera.Matrix, r.edgeVerts, n); GameplayRenderer.Begin();
     }
     static void Lightning_Lines(ref int n, ref VertexPositionColor[] to, LightningRenderer.Edge d, Vector2 p, uint seed, Color[] now, float thick, bool curve)
     {
