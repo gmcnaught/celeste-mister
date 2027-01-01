@@ -7,9 +7,15 @@
 //   game) on CPU1 in the levels, as Maldita Castilla's launcher does: 10/j-19 16.2 ms instead of 17.2, 6/00 13.7
 //   instead of 14.2, the game's thread preempted a fifth less; on the overworld they cost the driver's thread (chapter
 //   select 56.6 ms instead of 49.8), so there they get both CPUs. PND_CPU_ISOLATE=1 (the start script's default).
+// - The game's thread that writes the save file (at a checkpoint) starts on CPU0 with the game's own priority: at 10/j-16's
+//   it had half of CPU0 for the room's first 0.6 s. On CPU1, below the driver's thread. PND_OFF_CPU0: a sum of 1 this, 2 the next; 3 both, 0 none.
+// - FMOD Studio's threads: FMOD makes them real-time, and one works 14 to 20 ms at a time, up to several times a second, on
+//   CPU0: the game's frame waits for it. In the levels they are on CPU1, not real-time and below the driver's thread: frames
+//   over 20 ms in play 10/j-16 3 % instead of 12, 7/d-11 14 instead of 26, 3B/08 2.7 instead of 6. Not in chapter 6, whose
+//   rooms wait for the driver's thread more than for the game's: 6/b-02b 37 % instead of 22 with it.
 // The start script puts back what was there when the game ends (run.sh).
 using System; using System.Collections.Generic; using System.IO; using System.Runtime.InteropServices;
-using System.Threading; using Monocle; using Celeste;
+using System.Threading; using HarmonyLib; using Monocle; using Celeste;
 
 public static class Irq
 {
@@ -17,9 +23,20 @@ public static class Irq
     static bool isolate = Environment.GetEnvironmentVariable("PND_CPU_ISOLATE") == "1";
     [DllImport("libc", SetLastError = true)] static extern int sched_setaffinity(int pid, IntPtr size, ref ulong mask);
     [DllImport("libc")] static extern int getpid();
+    [DllImport("libc")] static extern int setpriority(int which, int who, int nice);
+    [DllImport("libc")] static extern int sched_getscheduler(int tid);
+    [DllImport("libc")] static extern int sched_getparam(int tid, ref int priority);
+    [DllImport("libc")] static extern int sched_setscheduler(int tid, int policy, ref int priority);
+    static readonly int off0 = int.Parse(Environment.GetEnvironmentVariable("PND_OFF_CPU0") ?? "3");
+
+    // in the save's own thread, which ends with the save: nothing to put back
+    static void Saving() { ulong own = 2; sched_setaffinity(0, (IntPtr)8, ref own); setpriority(0, 0, 0); }
 
     public static void Install()
     {
+        if ((off0 & 1) != 0)
+            try { new Harmony("pinedra.save").Patch(AccessTools.Method(typeof(UserIO), "SaveThread"), prefix: new HarmonyMethod(typeof(Irq), nameof(Saving))); }
+            catch (Exception e) { Console.WriteLine("Irq: the save's thread: " + e.Message); }
         if (Environment.GetEnvironmentVariable("PND_USB_IRQ") != "0")
             try
             {
@@ -28,18 +45,24 @@ public static class Irq
                 if (path == null || !File.Exists(path)) { Console.WriteLine("Irq: no USB interrupt found"); path = null; }
             }
             catch (Exception e) { Console.WriteLine("Irq: " + e.Message); path = null; }
-        if (path == null && !isolate) return;
+        if (path == null && !isolate && (off0 & 2) == 0) return;
         var t = new Thread(Watch) { IsBackground = true, Name = "pnd_irq" }; t.Start();
     }
 
     static void Watch()
     {
-        bool? was = null;
+        bool? was = null; bool away = false;
+        if ((off0 & 1) != 0) { ulong own = 2; sched_setaffinity(0, (IntPtr)8, ref own); }       // this thread's own work too
         while (true)
         {
             Thread.Sleep(250);
             var s = Engine.Scene;
             bool? level = s is Level ? true : s is Overworld ? false : (bool?)null;
+            if ((off0 & 2) != 0 && level != null)
+            {
+                var l = s as Level; bool now = l != null && l.Session != null && l.Session.Area.ID != 6;
+                if (now != away) { away = now; Sound(now); }
+            }
             if (level == null || level == was) continue;
             was = level;
             if (path != null)
@@ -47,6 +70,25 @@ public static class Irq
                 catch (Exception e) { Console.WriteLine("Irq: " + e.Message); path = null; }
             if (isolate) Others(level.Value ? 2UL : 3UL, s.GetType().Name);
         }
+    }
+
+    // FMOD's threads: those started by the game's loader, whose name they have; the loader itself has ended by the first level.
+    // (Real-time as FMOD makes them, SCHED_FIFO 85 to 95, they heed no nice value and stop whatever else runs on their CPU)
+    static readonly Dictionary<int, int[]> had = new Dictionary<int, int[]>();
+    static void Sound(bool away)
+    {
+        int n = 0;
+        foreach (var t in Directory.GetDirectories("/proc/self/task"))
+            try
+            {
+                int tid, prio = 0, none = 0; if (File.ReadAllText(t + "/comm").Trim() != "GAME_LOADER" || !int.TryParse(Path.GetFileName(t), out tid)) continue;
+                int[] h; if (!had.TryGetValue(tid, out h)) { int policy = sched_getscheduler(tid); sched_getparam(tid, ref prio); had[tid] = h = new[] { policy, prio }; }
+                ulong m = away ? 2UL : 1UL; bool ok = sched_setaffinity(tid, (IntPtr)8, ref m) == 0; prio = h[1];
+                ok &= (away ? sched_setscheduler(tid, 0, ref none) : sched_setscheduler(tid, h[0], ref prio)) == 0;
+                ok &= setpriority(0, tid, away ? 0 : -10) == 0; if (ok) n++;
+            }
+            catch (Exception) { }       // a thread that ended meanwhile
+        Console.WriteLine("Irq: " + n + " of FMOD's threads " + (away ? "on CPU1" : "as FMOD has them"));
     }
 
     // every thread of every program but the game and MiSTer's main program (the kernel's threads have no command line)

@@ -423,16 +423,16 @@ public static class CelestePatches
             if (!dustEdgesEnabled || !pinedra) return dustEdgesEnabled;
             // as the game does it, but for the parts; where all the dust is out of sight nothing is drawn at all
             DustEdges d = __instance; List<Component> edges = d.Scene.Tracker.GetComponents<DustEdge>(); Vector2 camera = d.FlooredCamera(); d.hasDust = edges.Count > 0; if (!d.hasDust) return false;
-            Dust.Find(edges, camera); if (Dust.parts.Count == 0) { d.hasDust = false; return false; }
+            long at = Cost.Now(); Dust.Find(edges, camera); Cost.Part("dust find", at, edges.Count); if (Dust.parts.Count == 0) { d.hasDust = false; return false; }
             GraphicsDevice g = Engine.Instance.GraphicsDevice; Fast.DustEdgesDraw(d, edges, camera, Dust.parts);      // TempA, as the game draws it (Dust.cs)
-            if (d.DustNoiseFrom == null || d.DustNoiseFrom.IsDisposed) d.CreateTextures();
+            at = Cost.Now(); if (d.DustNoiseFrom == null || d.DustNoiseFrom.IsDisposed) d.CreateTextures();
             g.SetRenderTarget(GameplayBuffers.ResortDust); g.Clear(Color.Transparent); g.Textures[1] = d.DustNoiseFrom.Texture; g.Textures[2] = d.DustNoiseTo.Texture;
             Effect fx = GFX.FxDust; Vector2 from = d.noiseFromPos + new Vector2(camera.X / 320f, camera.Y / 180f), to = d.noiseToPos + new Vector2(camera.X / 320f, camera.Y / 180f);
             fx.Parameters["colors"].SetValue(DustStyles.Get(d.Scene).EdgeColors); fx.Parameters["noiseEase"].SetValue(d.noiseEase); fx.Parameters["pixel"].SetValue(new Vector2(1f / 320f, 1f / 180f));
             fx.Parameters["noiseFromPos"].SetValue(from - from.Floor()); fx.Parameters["noiseToPos"].SetValue(to - to.Floor());
             Draw.SpriteBatch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp, DepthStencilState.None, RasterizerState.CullNone, fx, Matrix.Identity);
             foreach (Rectangle r in Dust.parts) Draw.SpriteBatch.Draw((RenderTarget2D)GameplayBuffers.TempA, new Vector2(r.X, r.Y), r, Color.White);
-            Draw.SpriteBatch.End(); return false;
+            Draw.SpriteBatch.End(); Cost.Part("dust outline", at); return false;
         }
     }
 
@@ -805,7 +805,7 @@ public static class CelestePatches
             {
                 var edge = (DustEdge)e; if (!edge.Visible || !edge.Entity.Visible) continue;
                 var dust = edge.RenderDust.Target as DustGraphic; var spikes = edge.RenderDust.Target as TriggerSpikes;
-                if (dust != null) { if (dust.InView) { float r = (Reach() + 4f) * Math.Max(dust.Scale, 1f) + 2f; Vector2 p = dust.RenderPosition; Mark(p.X - r, p.Y - r, p.X + r, p.Y + r, camera); } }
+                if (dust != null) { if (Fast.Dust_In(dust)) { float r = (Reach() + 4f) * Math.Max(dust.Scale, 1f) + 2f; Vector2 p = dust.RenderPosition; Mark(p.X - r, p.Y - r, p.X + r, p.Y + r, camera); } }
                 else if (spikes != null) { float r = Reach() + 10f; Vector2 p = spikes.Position, q = p + new Vector2(Math.Abs(spikes.outwards.Y), Math.Abs(spikes.outwards.X)) * spikes.size; Mark(p.X - r, p.Y - r, q.X + r, q.Y + r, camera); }
                 else { parts.Clear(); parts.Add(new Rectangle(0, 0, 320, 180)); return; }
             }

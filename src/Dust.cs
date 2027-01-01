@@ -138,15 +138,15 @@ public static unsafe partial class Fast
     public static void DustEdgesDraw(DustEdges d, List<Component> edges, Vector2 camera, List<Rectangle> parts)
     {
         GraphicsDevice gd = Engine.Instance.GraphicsDevice; Level level = (Level)d.Scene; Matrix m = level.Camera.Matrix; SpriteBatch b = Draw.SpriteBatch;
-        dustFrames++; dustDrawn = false; dustNext = 0; dustOnce = (Fast.parts & 268435458) == 268435458 && Dust_Plan(level); dustCamera = camera; dustParts = parts;
+        dustFrames++; dustDrawn = false; dustNext = 0; long at = Cost.Now(); dustOnce = (Fast.parts & 268435458) == 268435458 && Dust_Plan(level); at = Cost.Part("dust plan", at, dustRun.Count); dustCamera = camera; dustParts = parts;
         if (dustOnce)
         {
             dustOnceFrames++;
             if (dustBody == null || dustBody.IsDisposed || dustBody.Width != GameplayBuffers.TempA.Width || dustBody.Height != GameplayBuffers.TempA.Height) { dustBody?.Dispose(); dustBody = VirtualContent.CreateRenderTarget("pnd-dust", GameplayBuffers.TempA.Width, GameplayBuffers.TempA.Height); }
             gd.SetRenderTarget(dustBody); gd.Clear(Color.Transparent);
             b.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp, DepthStencilState.None, RasterizerState.CullNone, null, m);
-            foreach (DustGraphic g in dustRun) Dust_Draw(g, b);
-            b.End();
+            at = Cost.Part("dust target", at); foreach (DustGraphic g in dustRun) Dust_Draw(g, b);
+            at = Cost.Part("dust sprites", at, dustRun.Count); b.End(); at = Cost.Part("dust sprites to the driver", at);
         }
         gd.SetRenderTarget(GameplayBuffers.TempA); gd.Clear(Color.Transparent);
         b.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp, DepthStencilState.None, RasterizerState.CullNone, null, m);
@@ -154,10 +154,11 @@ public static unsafe partial class Fast
         foreach (Component e in edges)
         {
             var edge = (DustEdge)e; if (!edge.Visible || !edge.Entity.Visible) continue;
+            if ((parts2 & 8) != 0 && edge.RenderDust.Target is DustGraphic far && !Dust_In(far)) continue;      // it would draw nothing
             if (dustOnce && edge.RenderDust.Target is DustGraphic g && Dust_InRun(edge.Entity, g)) continue;
             edge.RenderDust();
         }
-        b.End();
+        at = Cost.Part("dust edges", at, edges.Count); b.End(); Cost.Part("dust edges to the driver", at);
         if (dustCheck && dustOnce && dustFrames % 30 == 0) Dust_CheckOnce(level, edges, m);
     }
 
@@ -165,21 +166,38 @@ public static unsafe partial class Fast
     // place against them where it may overlap one: the picture of them all goes in place of the first if nothing among them
     // reaches a creature after it, in place of the last if nothing reaches one before it
     static readonly List<int> dustRunAt = new List<int>(); static bool dustAtLast;
+    // DustGraphic.InView, which takes four points through the camera's matrix each time it is asked (d-11 of the Summit: 340 creatures, four
+    // times a frame): the camera's edges once until the camera moves. Part 8 of CEL_FAST2
+    static Camera seenBy; static Vector2 seenAt, seenZoom, seenFrom; static float seenAngle, seenL, seenT, seenR, seenB; static long dustSeen, dustSeenWrong;
+    static void Dust_Edges(Camera c)
+    {
+        if ((object)c == (object)seenBy && c.position == seenAt && c.zoom == seenZoom && c.origin == seenFrom && c.angle == seenAngle) return;
+        seenBy = c; seenAt = c.position; seenZoom = c.zoom; seenFrom = c.origin; seenAngle = c.angle; seenL = c.Left; seenT = c.Top; seenR = c.Right; seenB = c.Bottom;
+    }
+    static bool Dust_At(Vector2 p) { return !(p.X + 16f < seenL) && !(p.Y + 16f < seenT) && !(p.X - 16f > seenR) && !(p.Y - 16f > seenB); }
+    public static bool Dust_In(DustGraphic g)
+    {
+        if ((parts2 & 8) == 0) return g.InView;
+        Entity e = g.Entity; Dust_Edges(((Level)e.Scene).Camera); bool now = Dust_At(e.Position);
+        if (dustCheck) { dustSeen++; if (now != g.InView) dustSeenWrong++; if (dustSeen % 200000 == 0) Console.Error.WriteLine("dust in view: " + dustSeen + " asked, wrong " + dustSeenWrong); }
+        return now;
+    }
     static bool Dust_Plan(Level level)
     {
         dustRun.Clear(); dustRunAt.Clear(); dustFirst = null;
-        List<Entity> l = level.Entities.entities; int first = -1, last = -1;
+        List<Entity> l = level.Entities.entities; int first = -1, last = -1; bool quick = (parts2 & 8) != 0; if (quick) Dust_Edges(level.Camera);
         for (int i = 0; i < l.Count; i++)
         {
-            Entity e = l[i]; if (!e.Visible) continue;
-            DustEdge edge; DustGraphic g = Dust_Only(e, out edge); if (g == null || !g.Visible || !g.InView) continue;      // out of sight one draws nothing
+            Entity e = l[i]; if (!e.Visible || quick && !Dust_At(e.Position)) continue;      // (a creature is in sight by its entity's position; what is none is passed over here)
+            DustEdge edge; DustGraphic g = Dust_Only(e, out edge); if (g == null || !g.Visible || !Dust_In(g)) continue;      // out of sight one draws nothing
             if (edge == null || !edge.Visible || edge.RenderDust.Target != g) return Dust_Why("its outline is not drawn");
             dustRun.Add(g); dustRunAt.Add(i); if (first < 0) first = i; last = i;
         }
         if (dustRun.Count < 16) return Dust_Why("fewer than 16 creatures in sight");      // a target of their own costs about as much as drawing 16 again
         bool before = false, after = false;      // something among them reaches a creature before it, after it
-        for (int i = first + 1; i < last; i++)
+        for (int i = first + 1, next = 1; i < last; i++)
         {
+            if (next < dustRunAt.Count && dustRunAt[next] == i) { next++; continue; }      // in the run
             Entity e = l[i]; if (!e.Visible) continue;
             DustEdge edge; if (Dust_Only(e, out edge) != null) continue;      // in the run, or draws nothing
             var s = e as TriggerSpikes; if (s == null || s.GetType() != typeof(TriggerSpikes)) return Dust_Why("among them " + e.GetType().Name);
@@ -221,7 +239,7 @@ public static unsafe partial class Fast
         return found;
     }
     // whether the plan took this creature: what Dust_Plan asks of the creatures it takes, without its look along the list
-    static bool Dust_InRun(Entity e, DustGraphic g) { DustEdge edge; return e.Visible && Dust_Only(e, out edge) == g && g.Visible && g.InView; }
+    static bool Dust_InRun(Entity e, DustGraphic g) { DustEdge edge; return e.Visible && Dust_Only(e, out edge) == g && g.Visible && Dust_In(g); }
     // from GameplayRenderer.Render's end (CelestePatches)
     public static void DustDone()
     {
@@ -239,7 +257,7 @@ public static unsafe partial class Fast
             if (g == dustFirst && !dustDrawn) { dustDrawn = true; SpriteBatch b = Draw.SpriteBatch; foreach (Rectangle r in dustParts) b.Draw((RenderTarget2D)dustBody, dustCamera + new Vector2(r.X, r.Y), r, Color.White); }
             return;
         }
-        if (!g.InView) return;
+        if (!Dust_In(g)) return;
         if ((parts & 134217730) == 134217730 && !dustRef) Dust_Draw(g, Draw.SpriteBatch); else Dust_Draw0(g);
     }
 

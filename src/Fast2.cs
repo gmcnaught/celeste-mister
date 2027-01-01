@@ -675,6 +675,7 @@ if ((parts & 8192) != 0 && level != null && r == level.Background) { Cover.Frame
     {
         Moved m; if (!moved.TryGetValue(b, out m) || m.who.Length != b.Moves.Count) { moved.Remove(b); m = new Moved { who = b.Moves.Keys.ToArray(), from = b.Moves.Values.ToArray() }; moved.Add(b, m); }
         float sine = (float)Math.Sin(b.sineWave) * 4f, ease = Ease.SineInOut(b.yLerp); Vector2 push = Calc.YoYo(Ease.QuadIn(b.dashEase)) * b.dashDirection * 8f; int n = m.who.Length; bool any = false;
+        if (idle && Floaty_Still(m, ease, sine, push)) return;
         // those that carry somebody first, then the others; whether anybody stands on them can only change when one moves by a pixel
         for (int i = 0; i < n; i++) if (Ridden(m.who[i])) { any = true; Floaty_Step(m.who[i], m.from[i], ease, sine, push); }
         for (int i = 0; i < n; i++) if (!any || !Ridden(m.who[i])) any |= Floaty_Step(m.who[i], m.from[i], ease, sine, push);
