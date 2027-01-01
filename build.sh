@@ -198,7 +198,7 @@ docker run --rm -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 \
 trap 'chown -R $(id -u):$(id -g) /w/celeste-ref' EXIT
 cp -r /recipe/src/publicize /tmp/publicize && cd /tmp/publicize && dotnet run -v q -- /w/celeste-ref/game /w/celeste-ref/pub
 CSC=\"dotnet \$(ls /usr/share/dotnet/sdk/*/Roslyn/bincore/csc.dll | head -1) -nologo -noconfig -nostdlib -o+ -unsafe\"
-R=\"-r:$M/mscorlib.dll -r:$M/System.dll -r:$M/System.Core.dll -r:/w/celeste-ref/pub/Celeste.exe -r:/w/celeste-ref/pub/FNA.dll\"
+R=\"-r:$M/mscorlib.dll -r:$M/System.dll -r:$M/System.Core.dll -r:$M/System.Xml.dll -r:/w/celeste-ref/pub/Celeste.exe -r:/w/celeste-ref/pub/FNA.dll\"
 cd /recipe/src
 \$CSC -target:library \$R -r:/w/celeste-ref/0Harmony.dll -out:/w/celeste-ref/CelestePatches.dll \
     CelestePatches.cs Fast.cs Fast2.cs Cost.cs Mtn.cs Irq.cs Trail.cs Chase.cs Pace.cs Gc.cs Dust.cs Tent.cs Wipe.cs Lava.cs Bord.cs Idle.cs 2>&1 | grep -v 'warning' || true
