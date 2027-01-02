@@ -31,4 +31,6 @@ static class PndCeleste {
     // the rest of the intro: the menus' textures in its pictures' spare time
     Textures.Warm(true); while(IsLoader()) Thread.Sleep(50); Textures.Warm(false);
   }catch(Exception e){ Log(Ended(e)?"the game ended during its start; its error, if it had one, is above and in home/Celeste/errorLog.txt":e.ToString()); } finally{ Loading.Ready.Set(); } }
-  static void Main(string[] args){ var t=new Thread(Start); t.IsBackground=true; t.Start(); } }
+  // The console's writers before there is a second thread: with both threads making Mono's TextWriter at once, the game's could
+  // be left without its newline, and the first line written ended the game (NullReferenceException in StreamWriter.WriteSpan)
+  static void Main(string[] args){ Console.Out.Flush(); Console.Error.Flush(); var t=new Thread(Start); t.IsBackground=true; t.Start(); } }
